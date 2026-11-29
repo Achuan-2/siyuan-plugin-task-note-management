@@ -88,6 +88,7 @@ export function mountPomodoroHabitPicker(container: HTMLElement, plugin: {
     status.setAttribute('role', 'status');
     status.style.padding = '8px';
     const results = document.createElement('div');
+    results.className = 'pomodoro-habit-picker__groups';
     list.append(status, results);
     container.replaceChildren(toolbar, list);
 
@@ -118,37 +119,43 @@ export function mountPomodoroHabitPicker(container: HTMLElement, plugin: {
         const createRow = (habit: Habit) => {
             const button = document.createElement('button');
             button.type = 'button';
-            button.className = 'b3-button b3-button--text';
-            button.style.cssText = 'display:block;width:100%;text-align:start;white-space:normal;overflow-wrap:anywhere;padding:8px';
-            button.textContent = `${habit.icon || '🌱'} ${labelFor(habit)}`;
+            button.className = 'b3-button b3-button--text pomodoro-habit-picker__habit';
+            const icon = document.createElement('span');
+            icon.className = 'pomodoro-habit-picker__habit-icon';
+            icon.setAttribute('aria-hidden', 'true');
+            icon.textContent = habit.icon || '🌱';
+            const title = document.createElement('span');
+            title.className = 'pomodoro-habit-picker__habit-title';
+            title.textContent = labelFor(habit);
+            button.append(icon, title);
             button.addEventListener('click', () => { void selectHabit(habit.id, button); });
             return button;
         };
         const createGroup = (id: string, name: string, members: Habit[]) => {
             const section = document.createElement('section');
+            section.className = 'pomodoro-habit-picker__group';
             section.dataset.groupId = id;
             const heading = document.createElement('button');
             heading.type = 'button';
-            heading.className = 'b3-button b3-button--text';
-            heading.style.cssText = 'display:flex;align-items:center;gap:8px;width:100%;padding:8px;font-weight:600;text-align:start';
+            heading.className = 'b3-button b3-button--text pomodoro-habit-picker__group-heading';
             const title = document.createElement('span');
-            title.style.cssText = 'flex:1;min-width:0;overflow-wrap:anywhere';
+            title.className = 'pomodoro-habit-picker__group-title';
             title.textContent = name;
             const count = document.createElement('span');
-            count.className = 'ft__secondary';
+            count.className = 'pomodoro-habit-picker__group-count';
             count.textContent = String(members.length);
             const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
             arrow.setAttribute('aria-hidden', 'true');
-            arrow.style.cssText = 'width:12px;height:12px;flex-shrink:0';
+            arrow.setAttribute('class', 'pomodoro-habit-picker__group-arrow');
             arrow.innerHTML = '<use xlink:href="#iconDown"></use>';
             heading.append(title, count, arrow);
             const content = document.createElement('div');
+            content.className = 'pomodoro-habit-picker__group-content';
             content.append(...sortHabitsInGroup(members).map(createRow));
             const updateCollapse = () => {
                 const collapsed = collapsedGroups.has(id);
                 heading.setAttribute('aria-expanded', String(!collapsed));
                 content.hidden = collapsed;
-                arrow.style.transform = collapsed ? 'rotate(-90deg)' : '';
             };
             heading.addEventListener('click', () => {
                 if (!collapsedGroups.delete(id)) collapsedGroups.add(id);

@@ -1,4 +1,89 @@
 /* 番茄钟计时器样式 */
+.pomodoro-habit-picker__groups {
+    display: grid;
+    gap: 12px;
+
+    .pomodoro-habit-picker__group {
+        min-width: 0;
+        border: 1px solid var(--b3-border-color);
+        border-radius: 8px;
+        overflow: hidden;
+        background: var(--b3-theme-background);
+    }
+
+    .pomodoro-habit-picker__group-heading {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        min-height: 36px;
+        padding: 8px 10px;
+        border-radius: 0;
+        background: var(--b3-theme-surface);
+        color: var(--b3-theme-on-surface);
+        font-weight: 600;
+        text-align: start;
+        white-space: normal;
+
+        &:hover { background: var(--b3-theme-surface-hover); }
+        &[aria-expanded='false'] .pomodoro-habit-picker__group-arrow { transform: rotate(-90deg); }
+    }
+
+    .pomodoro-habit-picker__group-title,
+    .pomodoro-habit-picker__habit-title {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .pomodoro-habit-picker__group-count,
+    .pomodoro-habit-picker__group-arrow {
+        flex-shrink: 0;
+        color: var(--b3-theme-on-surface-light);
+    }
+
+    .pomodoro-habit-picker__group-count {
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .pomodoro-habit-picker__group-arrow {
+        width: 12px;
+        height: 12px;
+        fill: currentColor;
+        transition: transform 0.15s ease;
+    }
+
+    .pomodoro-habit-picker__group-content {
+        border-top: 1px solid var(--b3-border-color);
+        padding-block: 4px;
+        padding-inline: 14px 6px;
+    }
+
+    .pomodoro-habit-picker__habit {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        min-height: 32px;
+        padding: 5px 8px;
+        border-radius: 5px;
+        text-align: start;
+        white-space: normal;
+    }
+
+    .pomodoro-habit-picker__habit-icon {
+        flex: 0 0 20px;
+        text-align: center;
+    }
+
+    .pomodoro-habit-picker__group-heading:focus-visible,
+    .pomodoro-habit-picker__habit:focus-visible {
+        outline: 2px solid var(--b3-theme-primary);
+        outline-offset: -2px;
+    }
+}
+
 .pomodoro-timer-window {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 

@@ -100,7 +100,8 @@ function fixture(habits, settings, groups = [], collapsedGroups = []) {
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const groupLabels = view => view.results.children.map(group => group.children[0].children[0].textContent);
 const rows = view => view.results.children.flatMap(group => group.children[1].hidden ? [] : group.children[1].children);
-const labels = view => rows(view).map(row => row.textContent);
+const rowLabel = row => row.children.map(child => child.textContent).join(' ');
+const labels = view => rows(view).map(rowLabel);
 
 async function showFilter(view, filter) {
     view.filter.value = filter;
@@ -186,10 +187,10 @@ test('条目失效时刷新列表，绑定失败后可用最新习惯重试', as
     await flush();
     const current = { id: 'walk', title: '晚上散步', autoCheckInAfterPomodoro: true };
     view.state.load = async () => ({ walk: current });
-    rows(view).find(row => row.textContent.includes('阅读')).click();
+    rows(view).find(row => rowLabel(row).includes('阅读')).click();
     await flush();
     assert.deepEqual(view.messages, ['pomodoroHabitUnavailable']);
-    assert.equal(rows(view)[0].textContent, '🌱 晚上散步');
+    assert.equal(labels(view)[0], '🌱 晚上散步');
 
     const select = view.state.select;
     view.state.select = async () => { throw new Error('Save failed'); };
@@ -214,6 +215,9 @@ test('按侧栏顺序显示分组和组内习惯，并保留展开状态', async
     assert.deepEqual(groupLabels(view), ['运动', '学习', 'noneGroupName']);
     const studyGroup = view.results.children[1];
     const [header, content] = studyGroup.children;
+    assert.equal(studyGroup.className, 'pomodoro-habit-picker__group');
+    assert.match(header.className, /pomodoro-habit-picker__group-heading/);
+    assert.match(content.children[0].className, /pomodoro-habit-picker__habit$/);
     assert.equal(header.attributes['aria-expanded'], 'false');
     assert.equal(content.hidden, true);
     assert.equal(header.children[1].textContent, '2');
@@ -221,7 +225,7 @@ test('按侧栏顺序显示分组和组内习惯，并保留展开状态', async
     assert.equal(header.attributes['aria-expanded'], 'true');
     await showFilter(view, 'all');
     assert.deepEqual(labels(view), ['🌱 跑步', '🌱 写作', '🌱 阅读', '🌱 休息']);
-    rows(view).find(row => row.textContent.includes('写作')).click();
+    rows(view).find(row => rowLabel(row).includes('写作')).click();
     await flush();
     assert.equal(view.selected[0].id, 'write');
 });
