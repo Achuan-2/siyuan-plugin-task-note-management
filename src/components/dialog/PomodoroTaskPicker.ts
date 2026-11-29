@@ -7,14 +7,26 @@ import { ReminderTaskLogic } from '../../utils/reminderTaskLogic';
 import {
     DEFAULT_HABIT_FILTER,
     HABIT_FILTER_OPTIONS,
+    TODAY_COMPLETED_HABIT_GROUP_ID,
     filterHabits,
+    filterHabitsByGroup,
     getCompletedHabitsForTodayPending,
+    groupHabitsInOrder,
     hasHabitPomodoroGoal,
+    searchHabits,
+    sortHabitsInGroup,
     type Habit,
     type HabitFilter,
 } from '../../utils/habitUtils';
 import { buildLinkedHabitPomodoroData, getLinkedTaskPomodoroStatsByDate } from '../../utils/linkedHabitPomodoro';
 import { PomodoroRecordManager } from '../dataManager/pomodoroRecord';
+import { HabitGroupManager } from '../dataManager/habitGroupManager';
+import {
+    createHabitGroupFilterButton,
+    loadHabitGroupCollapseStates,
+    openHabitGroupFilterDialog,
+    updateHabitGroupFilterButtonText,
+} from './HabitGroupFilterDialog';
 
 /** 直接使用任务管理侧栏，复用内置/自定义过滤器、分类、搜索、排序及任务卡片。 */
 export async function mountPomodoroTaskPicker(container: HTMLElement, plugin: any,
@@ -40,13 +52,16 @@ export async function mountPomodoroTaskPicker(container: HTMLElement, plugin: an
 export function mountPomodoroHabitPicker(container: HTMLElement, plugin: {
     loadHabitData(): Promise<Record<string, Habit>>;
     loadReminderData(): Promise<Record<string, any>>;
-    settings?: { habitPanelShowCompletedInTodayPending?: boolean };
+    settings?: { habitPanelShowCompletedInTodayPending?: boolean; habitPanelSelectedGroups?: string[] };
 },
     onSelected: (habit: Habit) => Promise<void>): { destroy(): void } {
     const toolbar = document.createElement('div');
-    toolbar.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin:12px 12px 0;flex-shrink:0';
+    toolbar.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin:12px 12px 0;flex-shrink:0';
+    const controls = document.createElement('div');
+    controls.style.cssText = 'display:flex;gap:8px;min-width:0';
     const filter = document.createElement('select');
     filter.className = 'b3-select';
+    filter.style.cssText = 'flex:1;min-width:0';
     filter.setAttribute('aria-label', i18n('filter'));
     for (const [value, label] of HABIT_FILTER_OPTIONS) {
         const option = document.createElement('option');
@@ -55,14 +70,16 @@ export function mountPomodoroHabitPicker(container: HTMLElement, plugin: {
         filter.append(option);
     }
     filter.value = DEFAULT_HABIT_FILTER;
+    const groupFilter = createHabitGroupFilterButton();
+    controls.append(filter, groupFilter);
 
     const search = document.createElement('input');
     search.type = 'search';
     search.className = 'b3-text-field';
     search.placeholder = i18n('searchHabits');
     search.setAttribute('aria-label', search.placeholder);
-    search.style.cssText = 'flex:1 1 130px;min-width:0';
-    toolbar.append(filter, search);
+    search.style.cssText = 'width:100%;min-width:0';
+    toolbar.append(controls, search);
 
     const list = document.createElement('div');
     list.style.cssText = 'flex:1;min-height:0;overflow:auto;padding:8px 12px 12px';
@@ -81,17 +98,22 @@ export function mountPomodoroHabitPicker(container: HTMLElement, plugin: {
     let isFiltering = false;
     let disposed = false;
     let selecting = false;
+    let selectedGroups = Array.isArray(plugin.settings?.habitPanelSelectedGroups) ? [...plugin.settings.habitPanelSelectedGroups] : [];
+    let groupDialog: ReturnType<typeof openHabitGroupFilterDialog>;
+    const groupManager = HabitGroupManager.getInstance();
+    const collapsedGroups = loadHabitGroupCollapseStates();
     const isMounted = () => !disposed && container.isConnected;
     const labelFor = (habit: Habit) => habit.title || habit.id;
 
     const renderHabits = () => {
         if (isFiltering) return;
-        const terms = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-        const matches = (habit: Habit) => terms.every(term => labelFor(habit).toLowerCase().includes(term));
-        const visible = filteredHabits.filter(matches);
-        const visibleCompleted = completedHabits.filter(matches);
+        const getGroupName = (id?: string) => id ? groupManager.getGroupById(id)?.name || '' : i18n('noneGroupName');
+        const groupedHabits = filterHabitsByGroup(filteredHabits, selectedGroups);
+        const groupedCompleted = filterHabitsByGroup(completedHabits, selectedGroups);
+        const visible = searchHabits(groupedHabits, search.value, getGroupName);
+        const visibleCompleted = searchHabits(groupedCompleted, search.value, getGroupName);
         status.hidden = visible.length > 0 || visibleCompleted.length > 0;
-        const emptyList = filteredHabits.length === 0 && completedHabits.length === 0;
+        const emptyList = groupedHabits.length === 0 && groupedCompleted.length === 0;
         status.textContent = i18n(emptyList ? 'noHabits' : 'noMatchResult');
         const createRow = (habit: Habit) => {
             const button = document.createElement('button');
@@ -102,14 +124,47 @@ export function mountPomodoroHabitPicker(container: HTMLElement, plugin: {
             button.addEventListener('click', () => { void selectHabit(habit.id, button); });
             return button;
         };
-        results.replaceChildren(...visible.map(createRow));
+        const createGroup = (id: string, name: string, members: Habit[]) => {
+            const section = document.createElement('section');
+            section.dataset.groupId = id;
+            const heading = document.createElement('button');
+            heading.type = 'button';
+            heading.className = 'b3-button b3-button--text';
+            heading.style.cssText = 'display:flex;align-items:center;gap:8px;width:100%;padding:8px;font-weight:600;text-align:start';
+            const title = document.createElement('span');
+            title.style.cssText = 'flex:1;min-width:0;overflow-wrap:anywhere';
+            title.textContent = name;
+            const count = document.createElement('span');
+            count.className = 'ft__secondary';
+            count.textContent = String(members.length);
+            const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            arrow.setAttribute('aria-hidden', 'true');
+            arrow.style.cssText = 'width:12px;height:12px;flex-shrink:0';
+            arrow.innerHTML = '<use xlink:href="#iconDown"></use>';
+            heading.append(title, count, arrow);
+            const content = document.createElement('div');
+            content.append(...sortHabitsInGroup(members).map(createRow));
+            const updateCollapse = () => {
+                const collapsed = collapsedGroups.has(id);
+                heading.setAttribute('aria-expanded', String(!collapsed));
+                content.hidden = collapsed;
+                arrow.style.transform = collapsed ? 'rotate(-90deg)' : '';
+            };
+            heading.addEventListener('click', () => {
+                if (!collapsedGroups.delete(id)) collapsedGroups.add(id);
+                updateCollapse();
+            });
+            updateCollapse();
+            section.append(heading, content);
+            return section;
+        };
+        const groupIds = groupManager.getAllGroups().map(group => group.id);
+        const groups = Array.from(groupHabitsInOrder(visible, groupIds), ([id, members]) =>
+            createGroup(id, getGroupName(id) || i18n('noneGroupName'), members));
         if (visibleCompleted.length > 0) {
-            const heading = document.createElement('div');
-            heading.className = 'ft__secondary';
-            heading.style.padding = '8px';
-            heading.textContent = i18n('todayCheckedSection');
-            results.append(heading, ...visibleCompleted.map(createRow));
+            groups.push(createGroup(TODAY_COMPLETED_HABIT_GROUP_ID, i18n('todayCheckedSection'), visibleCompleted));
         }
+        results.replaceChildren(...groups);
     };
 
     const showRetry = (retryAction: () => Promise<void>) => {
@@ -168,20 +223,22 @@ export function mountPomodoroHabitPicker(container: HTMLElement, plugin: {
 
     const updateHabits = (data: Record<string, Habit> | undefined) => {
         habits = Object.values(data || {}).filter(habit => !!habit?.id);
-        habits.sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || labelFor(a).localeCompare(labelFor(b)));
         return applyFilter();
     };
 
     const refreshHabits = async () => {
         filter.disabled = true;
+        groupFilter.disabled = true;
         search.disabled = true;
         status.hidden = false;
         status.textContent = i18n('loading');
         results.replaceChildren();
         try {
-            const data = await plugin.loadHabitData();
+            const [data] = await Promise.all([plugin.loadHabitData(), groupManager.initialize()]);
             if (!isMounted()) return;
             filter.disabled = false;
+            groupFilter.disabled = false;
+            updateHabitGroupFilterButtonText(groupFilter, selectedGroups, groupManager.getAllGroups());
             await updateHabits(data);
         } catch (error) {
             if (!isMounted()) return;
@@ -216,9 +273,20 @@ export function mountPomodoroHabitPicker(container: HTMLElement, plugin: {
 
     search.addEventListener('input', renderHabits);
     filter.addEventListener('change', () => { void applyFilter(); });
+    groupFilter.addEventListener('click', () => {
+        if (!isMounted() || groupDialog) return;
+        const groups = groupManager.getAllGroups();
+        groupDialog = openHabitGroupFilterDialog(groups, selectedGroups, groupIds => {
+            if (!isMounted()) return;
+            selectedGroups = groupIds;
+            updateHabitGroupFilterButtonText(groupFilter, selectedGroups, groups);
+            renderHabits();
+        }, () => { groupDialog = undefined; });
+    });
     void refreshHabits();
     return { destroy() {
         disposed = true;
+        groupDialog?.destroy();
         container.replaceChildren();
     } };
 }

@@ -25,6 +25,7 @@ export const HABIT_FILTER_OPTIONS = [
 
 export type HabitFilter = typeof HABIT_FILTER_OPTIONS[number][0];
 export const DEFAULT_HABIT_FILTER = HABIT_FILTER_OPTIONS[0][0];
+export const TODAY_COMPLETED_HABIT_GROUP_ID = '__today_completed__';
 
 export interface HabitFrequencyLike extends MonthlyRepeatFields {
     type?: HabitFrequencyType;
@@ -491,6 +492,41 @@ export function getCompletedHabitsForTodayPending<T extends HabitLike>(
     options?: Parameters<typeof isHabitCompletedOnDate>[2]
 ): T[] {
     return habits.filter(habit => isHabitCompletedOnDate(habit, today, options));
+}
+
+export function filterHabitsByGroup(habits: Habit[], selectedGroups: string[]): Habit[] {
+    if (selectedGroups.length === 0 || selectedGroups.includes('all')) return habits;
+    return habits.filter(habit => selectedGroups.includes(habit.groupId || 'none'));
+}
+
+export function searchHabits(habits: Habit[], query: string, getGroupName: (id?: string) => string): Habit[] {
+    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (terms.length === 0) return habits;
+    return habits.filter(habit => {
+        const text = [habit.title, habit.note, habit.url, getGroupName(habit.groupId), habit.groupId].join(' ').toLowerCase();
+        return terms.every(term => text.includes(term));
+    });
+}
+
+export function groupHabitsInOrder(habits: Habit[], orderedGroupIds: string[]): Map<string, Habit[]> {
+    const groups = new Map<string, Habit[]>([...orderedGroupIds, 'none'].map(id => [id, []]));
+    for (const habit of habits) {
+        const groupId = habit.groupId || 'none';
+        if (!groups.has(groupId)) groups.set(groupId, []);
+        groups.get(groupId)!.push(habit);
+    }
+    for (const [id, members] of groups) {
+        if (members.length === 0) groups.delete(id);
+    }
+    return groups;
+}
+
+export function sortHabitsInGroup(habits: Habit[]): Habit[] {
+    return [...habits].sort((a, b) => {
+        const aSort = typeof a.sort === 'number' ? a.sort : 0;
+        const bSort = typeof b.sort === 'number' ? b.sort : 0;
+        return aSort - bSort || (a.title || '').localeCompare(b.title || '', 'zh-CN', { sensitivity: 'base' });
+    });
 }
 
 export interface HabitDayVisualState {
