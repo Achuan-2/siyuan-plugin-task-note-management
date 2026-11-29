@@ -14,10 +14,15 @@ function deferred() {
     return { promise, resolve };
 }
 
-function fixture({ isCountUp = false, inheritState } = {}) {
+function fixture({ isCountUp = false, inheritState, reminder = { id: 'task', title: 'Task' } } = {}) {
     const audioReady = deferred();
     const intervals = new Map();
     const sessions = [];
+    const targetUpdates = [];
+    const events = [];
+    const title = {};
+    const clearButton = {};
+    const dialogs = [];
     const messages = [];
     let nextInterval = 0;
     let now = 1000000;
@@ -25,21 +30,36 @@ function fixture({ isCountUp = false, inheritState } = {}) {
     class Clock extends Date { static now() { return now; } }
     const manager = {
         initialize: async () => {},
-        startWorkSession: async (...args) => { sessions.push(args); return 'session-1'; }
+        startWorkSession: async (...args) => { sessions.push(args); return 'session-1'; },
+        updateActiveSessionTarget: async (...args) => { targetUpdates.push(args); return true; }
     };
     const dependencies = {
         siyuan: { showMessage: (...args) => messages.push(args) },
         '../dataManager/pomodoroRecord': { PomodoroRecordManager: { getInstance: () => manager } },
-        '../../pluginInstance': { i18n: key => key }
+        '../../pluginInstance': { i18n: key => key },
+        '../dialog/QuickReminderDialog': {
+            QuickReminderDialog: class {
+                async show() {}
+                async enableFocusTargetSelection(select, tab) { dialogs.push({ select, tab }); }
+            }
+        },
+        '../dialog/HabitEditDialog': {
+            HabitEditDialog: class {
+                async show(switchTarget) { dialogs.push({ switchTarget }); }
+            }
+        }
     };
     const module = { exports: {} };
     const window = {
-        dispatchEvent() {},
+        focus() {},
+        dispatchEvent: event => { events.push(event); },
         setInterval: callback => { intervals.set(++nextInterval, callback); return nextInterval; }
     };
     new Function('require', 'module', 'exports', 'window', 'clearInterval', 'Date', 'CustomEvent', compiled)(
         name => dependencies[name] || {}, module, module.exports, window,
-        id => intervals.delete(id), Clock, class CustomEvent {}
+        id => intervals.delete(id), Clock, class CustomEvent {
+            constructor(type, { detail } = {}) { Object.assign(this, { type, detail }); }
+        }
     );
     const { PomodoroTimer } = module.exports;
     for (const method of ['initSystemNotification', 'attachAudioUnlockListeners',
@@ -51,13 +71,16 @@ function fixture({ isCountUp = false, inheritState } = {}) {
     PomodoroTimer.prototype.initAudio = () => audioReady.promise;
     PomodoroTimer.prototype.createWindow = async function () {
         windowsCreated++;
-        this.container = {};
+        this.container = {
+            querySelectorAll: () => [title],
+            querySelector: selector => selector === '.pomodoro-clear-target' ? clearButton : null
+        };
     };
     PomodoroTimer.prototype.initializeAudioPlayback = async () => {};
-    const timer = new PomodoroTimer({ id: 'task', title: 'Task' }, {
+    const timer = new PomodoroTimer(reminder, {
         workDuration: 25, breakDuration: 5, longBreakDuration: 15
     }, isCountUp, inheritState);
-    return { timer, sessions, intervals, messages, audioReady,
+    return { timer, sessions, intervals, messages, audioReady, manager, targetUpdates, events, title, dialogs, clearButton,
         get windowsCreated() { return windowsCreated; },
         advance(seconds) {
             now += seconds * 1000;
@@ -180,4 +203,138 @@ test('用户已手动启动时，自动启动入口不重复启动', async () =>
     assert.equal(view.timer.timeLeft, 25 * 60 - 2);
     assert.equal(view.sessions.length, 1);
     assert.equal(view.intervals.size, 1);
+});
+
+test('待开始时绑定习惯，开始后用习惯 ID 记录时长并按设置触发自动打卡', async () => {
+    const view = fixture();
+    view.audioReady.resolve();
+    await view.timer.show(false);
+    await view.timer.bindFocusTarget({ id: 'habit-reading', title: '阅读', autoCheckInAfterPomodoro: true, autoCheckInEmoji: '📚' });
+    assert.equal(view.title.textContent, '阅读');
+    assert.equal(view.timer.isRunning, false);
+    assert.equal(view.sessions.length, 0);
+    await view.timer.show();
+    assert.deepEqual(view.sessions[0].slice(0, 2), ['habit-reading', '阅读']);
+    view.timer.triggerHabitAutoCheckInAfterPomodoro();
+    assert.deepEqual(view.events.find(event => event.type === 'habitPomodoroCompleted').detail, {
+        habitId: 'habit-reading', autoCheckInEmoji: '📚'
+    });
+});
+
+test('点击已绑定的习惯标题直接打开习惯切换页，右键入口仍可编辑', async () => {
+    const view = fixture({ reminder: { id: 'pomodoro-standalone', title: '番茄专注' } });
+    view.audioReady.resolve();
+    await view.timer.show(false);
+    await view.timer.handleTaskTitleClick();
+    const initial = view.dialogs.at(-1);
+    assert.equal(initial.tab, 'select-task');
+    await initial.select({ id: 'habit-reading', title: '阅读', checkInEmojis: [], blockId: 'linked-note' });
+    await view.timer.handleTaskTitleClick();
+    assert.equal(view.dialogs.at(-1).tab, 'select-habit');
+    await view.timer.openTaskEditDialog();
+    let editorClosed = false;
+    await view.dialogs.at(-1).switchTarget(() => { editorClosed = true; });
+    const reopened = view.dialogs.at(-1);
+    assert.equal(reopened.tab, 'select-habit');
+    assert.equal(editorClosed, false);
+    await reopened.select({ id: 'task', title: '任务' });
+    assert.equal(editorClosed, true);
+    assert.equal(view.title.textContent, '任务');
+});
+
+test('清除已绑定的习惯更新活动记录，回到番茄专注并继续计时', async () => {
+    const view = fixture({ reminder: { id: 'habit-reading', title: '阅读', autoCheckInAfterPomodoro: true } });
+    view.audioReady.resolve();
+    await view.timer.show();
+    view.advance(7);
+    await view.timer.clearFocusTarget();
+    assert.deepEqual(view.targetUpdates, [['session-1', 'pomodoro-standalone', 'pomodoroFocusDefault']]);
+    assert.equal(view.timer.reminder.autoCheckInAfterPomodoro, undefined);
+    assert.equal(view.timer.isRunning, true);
+    assert.equal(view.timer.timeLeft, 25 * 60 - 7);
+    assert.equal(view.clearButton.hidden, true);
+    await view.timer.clearFocusTarget();
+    assert.equal(view.targetUpdates.length, 1);
+});
+
+test('热重载恢复习惯设置，并用原有迷你窗模式刷新标题控件', async () => {
+    const view = fixture({ reminder: { id: 'habit-reading', title: '阅读' } });
+    view.timer.plugin = { loadHabitData: async () => ({
+        'habit-reading': { id: 'habit-reading', title: '阅读', autoCheckInAfterPomodoro: true }
+    }) };
+    await view.timer.restoreHabitFocusTarget();
+    assert.equal(view.timer.reminder.autoCheckInAfterPomodoro, true);
+    const button = { position: 'absolute', borderRadius: '50%', borderTopWidth: '1px' };
+    const document = {
+        querySelector: () => button,
+        body: { classList: { contains: name => name === 'mini-mode' } }
+    };
+    const win = { webContents: { executeJavaScript: async script =>
+        new Function('document', 'getComputedStyle', `return ${script}`)(document, element => element)
+    } };
+    const refreshes = [];
+    view.timer.updateBrowserWindowContent = async (...args) => { refreshes.push(args); };
+    let displayUpdates = 0;
+    view.timer.updateBrowserWindowDisplay = () => { displayUpdates++; };
+    await view.timer.refreshRecoveredBrowserWindow(win);
+    assert.equal(view.timer.isMiniMode, true);
+    assert.deepEqual(refreshes, [[win, true]]);
+    button.borderTopWidth = '0px';
+    await view.timer.refreshRecoveredBrowserWindow(win);
+    assert.equal(refreshes.length, 1);
+    assert.equal(displayUpdates, 1);
+});
+
+test('正计时从任务切换到习惯，暂停后还能绑定另一习惯并切回任务', async () => {
+    const view = fixture({ isCountUp: true });
+    view.audioReady.resolve();
+    await view.timer.show();
+    view.advance(7);
+    await view.timer.bindFocusTarget({ id: 'habit-walk', title: '散步' });
+    assert.equal(view.timer.isRunning, true);
+    assert.equal(view.timer.timeElapsed, 7);
+    view.intervals.clear();
+    view.timer.isPaused = true;
+    await view.timer.bindFocusTarget({ id: 'habit-reading', title: '阅读' });
+    await view.timer.bindFocusTarget({ id: 'task', title: '任务' });
+    assert.deepEqual(view.targetUpdates, [
+        ['session-1', 'habit-walk', '散步'],
+        ['session-1', 'habit-reading', '阅读'],
+        ['session-1', 'task', '任务']
+    ]);
+    assert.equal(view.title.textContent, '任务');
+    assert.equal(view.timer.isCountUp, true);
+    assert.equal(view.timer.timeElapsed, 7);
+    assert.equal(view.timer.isPaused, true);
+    assert.equal(view.sessions.length, 1);
+});
+
+test('进行中记录写入失败保留原目标，可重试绑定', async () => {
+    const view = fixture();
+    view.audioReady.resolve();
+    await view.timer.show();
+    const save = view.manager.updateActiveSessionTarget;
+    view.manager.updateActiveSessionTarget = async () => false;
+    const habit = { id: 'habit-reading', title: '阅读' };
+    await assert.rejects(view.timer.bindFocusTarget(habit), /Failed to bind/);
+    assert.equal(view.timer.reminder.id, 'task');
+    assert.equal(view.timer.isRunning, true);
+    view.manager.updateActiveSessionTarget = save;
+    await view.timer.bindFocusTarget(habit);
+    assert.deepEqual(view.targetUpdates, [['session-1', 'habit-reading', '阅读']]);
+});
+
+test('等待绑定时旧阶段结束，将新目标绑定到接续的专注记录', async () => {
+    const view = fixture();
+    view.audioReady.resolve();
+    await view.timer.show();
+    const firstUpdate = deferred();
+    const save = view.manager.updateActiveSessionTarget;
+    view.manager.updateActiveSessionTarget = (id, ...args) => id === 'session-1' ? firstUpdate.promise : save(id, ...args);
+    const selection = view.timer.bindFocusTarget({ id: 'habit-reading', title: '阅读' });
+    view.timer.activeWorkSessionId = 'session-2';
+    firstUpdate.resolve(false);
+    await selection;
+    assert.deepEqual(view.targetUpdates, [['session-2', 'habit-reading', '阅读']]);
+    assert.equal(view.timer.reminder.id, 'habit-reading');
 });

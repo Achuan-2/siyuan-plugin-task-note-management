@@ -2,6 +2,56 @@
 .pomodoro-timer-window {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 
+    .pomodoro-focus-target {
+        position: relative;
+        display: flex;
+        align-items: center;
+        min-width: 0;
+        max-width: 100%;
+        margin-bottom: 5px;
+        pointer-events: auto;
+
+        .pomodoro-event-title { min-width: 0; }
+
+        .pomodoro-clear-target {
+            position: absolute;
+            top: 50%;
+            inset-inline-end: 2px;
+            transform: translateY(-50%);
+            z-index: 1;
+            display: grid;
+            place-items: center;
+            box-sizing: border-box;
+            width: 18px;
+            height: 18px;
+            padding: 0;
+            border: 0;
+            border-radius: 50%;
+            color: var(--b3-theme-on-surface);
+            background: var(--b3-theme-surface);
+            font: 13px/1 sans-serif;
+            cursor: pointer;
+            opacity: 0;
+            pointer-events: none;
+
+            &[hidden] { display: none; }
+            &:hover { background: var(--b3-theme-surface-hover); }
+        }
+
+        &:hover .pomodoro-clear-target,
+        .pomodoro-clear-target:focus-visible {
+            opacity: 1;
+            pointer-events: auto;
+        }
+
+        @media (hover: none) {
+            .pomodoro-clear-target {
+                opacity: 0.75;
+                pointer-events: auto;
+            }
+        }
+    }
+
     .pomodoro-header {
         .pomodoro-title {
             font-weight: 600;
@@ -618,9 +668,9 @@
         }
 
         // 全屏模式下的事件标题
+        .pomodoro-focus-target { margin-bottom: 5vh !important; }
         .pomodoro-event-title {
             font-size: 5vh !important;
-            margin-bottom: 5vh !important;
             padding: 2vh 4vw !important;
             background: var(--b3-theme-surface) !important;
             border: 2px solid var(--b3-table-border-color) !important;
@@ -782,9 +832,9 @@
                 transform: none !important;
             }
 
+            .pomodoro-focus-target { margin-bottom: 20px !important; }
             .pomodoro-event-title {
                 font-size: 24px !important;
-                margin-bottom: 20px !important;
                 padding: 10px 20px !important;
                 max-width: 90% !important;
                 text-align: center !important;
