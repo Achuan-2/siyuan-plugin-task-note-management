@@ -119,6 +119,8 @@ test('默认打开今日待打卡并按侧栏设置显示已打卡区，所有�
     });
     assert.equal(view.status.textContent, 'loading');
     assert.equal(view.filter.value, 'today');
+    assert.match(view.search.style.cssText, /box-sizing:border-box/);
+    assert.match(view.search.style.cssText, /max-width:100%/);
     await flush();
     assert.deepEqual(groupLabels(view), ['todayCheckedSection']);
     assert.deepEqual(labels(view), ['🌱 阅读 Read']);

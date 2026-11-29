@@ -78,7 +78,7 @@ export function mountPomodoroHabitPicker(container: HTMLElement, plugin: {
     search.className = 'b3-text-field';
     search.placeholder = i18n('searchHabits');
     search.setAttribute('aria-label', search.placeholder);
-    search.style.cssText = 'width:100%;min-width:0';
+    search.style.cssText = 'box-sizing:border-box;width:100%;min-width:0;max-width:100%';
     toolbar.append(controls, search);
 
     const list = document.createElement('div');
