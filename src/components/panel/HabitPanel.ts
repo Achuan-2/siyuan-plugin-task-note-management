@@ -36,9 +36,14 @@ import {
     getHabitStreakDays,
     formatHabitReminderTimeDisplay,
     getHabitReminderTimesForDate,
-    getTodayHabitBuckets,
+    DEFAULT_HABIT_FILTER,
+    HABIT_FILTER_OPTIONS,
+    filterHabits,
+    getCompletedHabitsForTodayPending,
+    type HabitFilter,
     isHabitActiveOnDate,
     isHabitCompletedOnDate as isHabitCompletedOnDateUtil,
+    isHabitEndedOnDate,
     shouldCheckInOnDate
 } from "../../utils/habitUtils";
 import { syncHabitMemoBlock, type HabitMemoCheckInEntry, type HabitMemoEmojiConfig } from "../dataManager/habitMemoBlockSync";
@@ -59,7 +64,7 @@ export class HabitPanel {
     private filterSelect: HTMLSelectElement;
     private groupFilterButton: HTMLButtonElement;
     private searchInput: HTMLInputElement;
-    private currentTab: string = 'today';
+    private currentTab: HabitFilter = DEFAULT_HABIT_FILTER;
     private selectedGroups: string[] = [];
     private currentSearchQuery: string = '';
     private showCompletedHabitsInTodayPending: boolean = true;
@@ -371,18 +376,12 @@ export class HabitPanel {
         this.filterSelect = document.createElement('select');
         this.filterSelect.className = 'b3-select';
         this.filterSelect.style.cssText = 'flex: 1; min-width: 0;';
-        this.filterSelect.innerHTML = `
-            <option value="today" selected>${i18n("filterTodayPending")}</option>
-            <option value="todayCompleted">${i18n("filterTodayCompleted")}</option>
-            <option value="yesterdayCompleted">${i18n("filterYesterdayCompleted")}</option>
-            <option value="tomorrow">${i18n("filterTomorrow")}</option>
-            <option value="noFixedFrequency">${i18n("filterNoFixedFrequencyHabits")}</option>
-            <option value="all">${i18n("filterAll")}</option>
-            <option value="ended">${i18n("filterEnded") || "已结束"}</option>
-            <option value="abandoned">${i18n("filterAbandoned") || "已放弃"}</option>
-        `;
+        this.filterSelect.innerHTML = HABIT_FILTER_OPTIONS.map(([value, label]) =>
+            `<option value="${value}">${i18n(label)}</option>`
+        ).join('');
+        this.filterSelect.value = this.currentTab;
         this.filterSelect.addEventListener('change', () => {
-            this.currentTab = this.filterSelect.value;
+            this.currentTab = this.filterSelect.value as HabitFilter;
             this.loadHabits();
         });
         controls.appendChild(this.filterSelect);
@@ -879,53 +878,18 @@ export class HabitPanel {
 
 
     private isHabitEnded(habit: Habit): boolean {
-        if (habit.abandoned) return false;
-        if (!habit.endDate) return false;
-        const today = getLogicalDateString();
-        return habit.endDate < today;
+        return isHabitEndedOnDate(habit, getLogicalDateString());
     }
 
     private applyFilter(habits: Habit[]): Habit[] {
-        const today = getLogicalDateString();
-        const tomorrow = getRelativeDateString(1);
-        const yesterday = getRelativeDateString(-1);
-
-        // 已放弃习惯的筛选：单独处理
-        if (this.currentTab === 'abandoned') {
-            return habits.filter(h => h.abandoned);
-        }
-
-        // 已结束习惯的筛选：单独处理
-        if (this.currentTab === 'ended') {
-            return habits.filter(h => this.isHabitEnded(h));
-        }
-
-        // 排除已放弃和已结束的习惯
-        const activeHabits = habits.filter(h => !h.abandoned && !this.isHabitEnded(h));
-        const todayBuckets = getTodayHabitBuckets(activeHabits, today, {
+        const now = new Date();
+        return filterHabits(habits, this.currentTab, {
+            today: getLogicalDateString(now),
+            tomorrow: getRelativeDateString(1, now),
+            yesterday: getRelativeDateString(-1, now)
+        }, {
             getPomodoroFocusMinutes: (habitId, date) => this.getHabitFocusMinutesByDate(habitId, date)
         });
-
-        switch (this.currentTab) {
-            case 'today':
-                return todayBuckets.pendingHabits as Habit[];
-            case 'tomorrow':
-                return activeHabits.filter(h => this.shouldShowOnDate(h, tomorrow));
-            case 'todayCompleted':
-                return todayBuckets.completedHabits as Habit[];
-            case 'yesterdayCompleted':
-                return activeHabits.filter(h => this.isCompletedOnDate(h, yesterday));
-            case 'noFixedFrequency':
-                return activeHabits.filter(h => h.frequency.type === 'none');
-            case 'all':
-            default:
-                return activeHabits;
-        }
-    }
-
-    private shouldShowOnDate(habit: Habit, date: string): boolean {
-        if (!isHabitActiveOnDate(habit, date)) return false;
-        return shouldCheckInOnDate(habit, date);
     }
 
     private isCompletedOnDate(habit: Habit, date: string): boolean {
@@ -2020,7 +1984,9 @@ export class HabitPanel {
         const habitData = await this.plugin.loadHabitData();
         const habits: Habit[] = Object.values(habitData || {});
 
-        let completedHabits = habits.filter(h => this.isCompletedOnDate(h, today));
+        let completedHabits = getCompletedHabitsForTodayPending(habits, today, {
+            getPomodoroFocusMinutes: (habitId, date) => this.getHabitFocusMinutesByDate(habitId, date)
+        });
         completedHabits = this.applyGroupFilter(completedHabits);
         completedHabits = this.applySearchFilter(completedHabits);
 

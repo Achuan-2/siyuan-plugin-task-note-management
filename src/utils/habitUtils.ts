@@ -12,6 +12,20 @@ export type HabitMemoSyncMode = "none" | "checkin" | "note";
 
 export type HabitCheckInDaysMode = "streak" | "total";
 
+export const HABIT_FILTER_OPTIONS = [
+    ['today', 'filterTodayPending'],
+    ['todayCompleted', 'filterTodayCompleted'],
+    ['yesterdayCompleted', 'filterYesterdayCompleted'],
+    ['tomorrow', 'filterTomorrow'],
+    ['noFixedFrequency', 'filterNoFixedFrequencyHabits'],
+    ['all', 'filterAll'],
+    ['ended', 'filterEnded'],
+    ['abandoned', 'filterAbandoned'],
+] as const;
+
+export type HabitFilter = typeof HABIT_FILTER_OPTIONS[number][0];
+export const DEFAULT_HABIT_FILTER = HABIT_FILTER_OPTIONS[0][0];
+
 export interface HabitFrequencyLike extends MonthlyRepeatFields {
     type?: HabitFrequencyType;
     interval?: number;
@@ -412,16 +426,16 @@ export function formatHabitReminderTimeDisplay(entry: HabitReminderTimeEntry): s
     return entry.time;
 }
 
-export function getTodayHabitBuckets(
-    habits: HabitLike[],
+export function getTodayHabitBuckets<T extends HabitLike>(
+    habits: T[],
     today: string,
     options?: {
         getPomodoroFocusMinutes?: (habitId: string, logicalDate: string) => number;
     }
 ): {
-    dueHabits: HabitLike[];
-    pendingHabits: HabitLike[];
-    completedHabits: HabitLike[];
+    dueHabits: T[];
+    pendingHabits: T[];
+    completedHabits: T[];
 } {
     const dueHabits = habits.filter((habit) => {
         if (habit?.abandoned === true) return false;
@@ -438,6 +452,45 @@ export function getTodayHabitBuckets(
     );
 
     return { dueHabits, pendingHabits, completedHabits };
+}
+
+export function isHabitEndedOnDate(habit: HabitLike, date: string): boolean {
+    return !habit.abandoned && !!habit.endDate && habit.endDate < date;
+}
+
+export function filterHabits<T extends HabitLike>(
+    habits: T[],
+    filter: HabitFilter,
+    dates: { today: string; tomorrow: string; yesterday: string },
+    options?: Parameters<typeof isHabitCompletedOnDate>[2]
+): T[] {
+    const { today, tomorrow, yesterday } = dates;
+    if (filter === 'abandoned') return habits.filter(habit => habit.abandoned);
+    if (filter === 'ended') return habits.filter(habit => isHabitEndedOnDate(habit, today));
+
+    const activeHabits = habits.filter(habit => !habit.abandoned && !isHabitEndedOnDate(habit, today));
+    switch (filter) {
+        case 'today':
+            return getTodayHabitBuckets(activeHabits, today, options).pendingHabits;
+        case 'todayCompleted':
+            return getTodayHabitBuckets(activeHabits, today, options).completedHabits;
+        case 'yesterdayCompleted':
+            return activeHabits.filter(habit => isHabitCompletedOnDate(habit, yesterday, options));
+        case 'tomorrow':
+            return activeHabits.filter(habit => isHabitActiveOnDate(habit, tomorrow) && shouldCheckInOnDate(habit, tomorrow));
+        case 'noFixedFrequency':
+            return activeHabits.filter(habit => habit.frequency?.type === 'none');
+        default:
+            return activeHabits;
+    }
+}
+
+export function getCompletedHabitsForTodayPending<T extends HabitLike>(
+    habits: T[],
+    today: string,
+    options?: Parameters<typeof isHabitCompletedOnDate>[2]
+): T[] {
+    return habits.filter(habit => isHabitCompletedOnDate(habit, today, options));
 }
 
 export interface HabitDayVisualState {
