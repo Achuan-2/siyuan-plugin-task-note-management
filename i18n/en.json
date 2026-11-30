@@ -2586,6 +2586,7 @@
     "timeMode": "Time Mode",
     "saveBeforeViewPomodoros": "Please save the habit before viewing Pomodoros",
     "showTodayPendingCompletedHabits": "Show completed habits in today's pending list",
+    "habitPanelShowNoFixedFrequencyInTodayPending": "Show habits with no fixed frequency in today's pending list",
     "taskAutoCheckInFromTask": "Auto check-in on task completion",
     "taskAutoCheckInNotePrefix": "From task",
     "instanceDate": "Instance Date",

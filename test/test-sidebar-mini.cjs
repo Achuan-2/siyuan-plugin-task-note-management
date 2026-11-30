@@ -66,7 +66,7 @@ test('习惯一周打卡范围支持自然周和最近七天，跨月跨年仍�
     assert.equal(getLocalDateString(rolling.getWeekStartDate()), '2026-11-10');
 });
 
-test('习惯显示设置保存最近七天开关，重开后恢复选择，保存失败时保留原状态', async () => {
+test('习惯显示设置保存最近七天和无固定频率开关，重开后恢复选择', async () => {
     const panelPath = 'src/components/panel/HabitPanel.ts';
     const methods = ['showMoreMenu', 'savePanelSettings', 'restorePanelSettings', 'restoreWeekSettings', 'getWeekStartDate']
         .map(method => extractMethod(panelPath, 'HabitPanel', method));
@@ -94,16 +94,17 @@ test('习惯显示设置保存最近七天开关，重开后恢复选择，保�
     let settings = { weekStartDay: 0, habitPanelViewMode: 'mini' };
     let failSave = false;
     const plugin = {
+        get settings() { return settings; },
         loadSettings: async () => settings,
         saveSettings: async nextSettings => {
             if (failSave) throw new Error('Storage unavailable');
             settings = nextSettings;
         },
     };
-    function openToggle(panel) {
+    function openToggle(panel, label = 'habitPanelShowLastSevenDays') {
         panel.showMoreMenu({ clientX: 0, clientY: 0 });
         return menuItems.find(item => item.label === 'displaySettings').submenu
-            .find(item => item.label === 'habitPanelShowLastSevenDays');
+            .find(item => item.label === label);
     }
 
     const panel = new Fixture(plugin);
@@ -133,6 +134,20 @@ test('习惯显示设置保存最近七天开关，重开后恢复选择，保�
     assert.equal(settings.habitPanelCheckInDaysMode, 'streak');
     assert.equal(reopened.refreshCount, 1);
     assert.equal(reopened.getWeekStartDate('2026-11-17').getDate(), 15);
+
+    const noFixedFrequency = 'habitPanelShowNoFixedFrequencyInTodayPending';
+    assert.equal(openToggle(reopened, noFixedFrequency).icon, '');
+    await openToggle(reopened, noFixedFrequency).click();
+    assert.equal(settings[noFixedFrequency], true);
+    assert.equal(reopened.refreshCount, 2);
+
+    const anotherPanel = new Fixture(plugin);
+    await anotherPanel.restorePanelSettings();
+    assert.equal(openToggle(anotherPanel, noFixedFrequency).icon, 'iconSelect');
+    await openToggle(anotherPanel, noFixedFrequency).click();
+    assert.equal(settings[noFixedFrequency], false);
+    assert.equal(anotherPanel.refreshCount, 1);
+    assert.equal(openToggle(anotherPanel, noFixedFrequency).icon, '');
 });
 
 test('任务迷你悬浮详情避免重复同日时间并保留子元素无障碍标签', () => {
