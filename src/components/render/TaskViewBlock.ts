@@ -35,7 +35,9 @@ export class TaskViewBlock {
         plugin.protyleSlash.push({
             id: TASK_VIEW_TYPE,
             filter: [name, '任务视图', 'task view', 'task-view'],
-            html: `<svg class="b3-list-item__graphic"><use href="#iconList"></use></svg><span class="b3-list-item__text">${name}</span>`,
+            html: '<div class="b3-list-item__first">' +
+                '<svg class="b3-list-item__graphic"><use href="#iconList"></use></svg>' +
+                `<span class="b3-list-item__text">${name}</span></div>`,
             callback: (editor) => {
                 if (editor.protyle.disabled) return;
                 const content = serializeTaskView(DEFAULT_TASK_VIEW_FILTERS, this.latestTasks);
