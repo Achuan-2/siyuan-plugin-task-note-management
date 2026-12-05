@@ -417,25 +417,30 @@ export function getTodayHabitBuckets(
     today: string,
     options?: {
         getPomodoroFocusMinutes?: (habitId: string, logicalDate: string) => number;
+        includeNoFixedFrequency?: boolean;
     }
 ): {
     dueHabits: HabitLike[];
     pendingHabits: HabitLike[];
     completedHabits: HabitLike[];
 } {
-    const dueHabits = habits.filter((habit) => {
-        if (habit?.abandoned === true) return false;
-        if (!isHabitActiveOnDate(habit, today)) return false;
-        return shouldCheckInOnDate(habit, today);
-    });
+    const dueHabits: HabitLike[] = [];
+    const pendingHabits: HabitLike[] = [];
+    const completedHabits: HabitLike[] = [];
 
-    const pendingHabits = dueHabits.filter((habit) => !isHabitCompletedOnDate(habit, today, options));
-    // 无固定频率没有待办要求，但当天完成的打卡仍进入已打卡列表。
-    const completedHabits = habits.filter((habit) =>
-        habit?.abandoned !== true && isHabitActiveOnDate(habit, today) &&
-        (habit.frequency?.type === "none" || shouldCheckInOnDate(habit, today)) &&
-        isHabitCompletedOnDate(habit, today, options)
-    );
+    for (const habit of habits) {
+        if (habit?.abandoned === true || !isHabitActiveOnDate(habit, today)) continue;
+
+        const isScheduled = shouldCheckInOnDate(habit, today);
+        if (!isScheduled && habit.frequency?.type !== "none") continue;
+        if (isScheduled) dueHabits.push(habit);
+
+        if (isHabitCompletedOnDate(habit, today, options)) {
+            completedHabits.push(habit);
+        } else if (isScheduled || options?.includeNoFixedFrequency) {
+            pendingHabits.push(habit);
+        }
+    }
 
     return { dueHabits, pendingHabits, completedHabits };
 }

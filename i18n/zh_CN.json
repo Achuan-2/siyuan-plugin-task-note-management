@@ -2584,6 +2584,7 @@
     "timeMode": "时间模式",
     "saveBeforeViewPomodoros": "请先保存习惯后再查看番茄钟",
     "showTodayPendingCompletedHabits": "今日待打卡显示已完成习惯",
+    "habitPanelShowNoFixedFrequencyInTodayPending": "今日待打卡显示无固定频率习惯",
     "taskAutoCheckInFromTask": "任务完成自动打卡",
     "taskAutoCheckInNotePrefix": "来自任务",
     "instanceDate": "实例日期",

@@ -209,7 +209,7 @@ test('内核习惯管理保存并更新组合目标，不丢失另一项目标',
     assert.equal(files['habit.json'][created.id].pomodoroTargetMinutes, 30);
 });
 
-test('无固定频率不进入待打卡和提醒计划，打卡后保留已完成记录', async () => {
+test('无固定频率可显示在待打卡列表，角标和提醒仍按计划统计', async () => {
     const value = habit(0, {
         goalType: 'count', target: 1, frequency: { type: 'none' },
         reminderTimes: ['09:30'], reminderTime: '09:30',
@@ -219,6 +219,8 @@ test('无固定频率不进入待打卡和提醒计划，打卡后保留已完�
     assert.deepEqual(utils.getHabitReminderTimes(value), []);
     assert.deepEqual(utils.getHabitReminderTimesForDate(value, date), []);
     assert.deepEqual(utils.getTodayHabitBuckets([value], date), { dueHabits: [], pendingHabits: [], completedHabits: [] });
+    const listOptions = { includeNoFixedFrequency: true };
+    assert.deepEqual(utils.getTodayHabitBuckets([value], date, listOptions), { dueHabits: [], pendingHabits: [value], completedHabits: [] });
     const { buildReminderSchedule } = load('src/services/ReminderSchedule.ts');
     const schedule = await buildReminderSchedule({}, { habit: value }, {}, {}, new Date(`${date}T09:00:00`));
     assert.equal(schedule.times.size, 0);
@@ -228,19 +230,31 @@ test('无固定频率不进入待打卡和提醒计划，打卡后保留已完�
     assert.equal(buckets.dueHabits.length, 0);
     assert.equal(buckets.pendingHabits.length, 0);
     assert.deepEqual(buckets.completedHabits, [value]);
+    assert.deepEqual(utils.getTodayHabitBuckets([value], date, listOptions), buckets);
+    assert.deepEqual(utils.getTodayHabitBuckets([value], '2026-10-09', listOptions).pendingHabits, [value]);
     assert.equal(utils.getHabitCompletedDaysCount(value), 1);
     assert.equal(utils.getHabitStreakDays(value, date), 0);
     for (const overrides of [{ abandoned: true }, { startDate: '2026-10-09' }, { endDate: '2026-10-07' }]) {
-        assert.equal(utils.getTodayHabitBuckets([{ ...value, ...overrides }], date).completedHabits.length, 0);
+        const inactive = { ...value, ...overrides };
+        assert.equal(utils.getTodayHabitBuckets([inactive], date, listOptions).completedHabits.length, 0);
+        assert.equal(utils.getTodayHabitBuckets([{ ...inactive, checkIns: {} }], date, listOptions).pendingHabits.length, 0);
     }
 });
 
-test('无固定频率在全部习惯可打卡，日历只展示实际记录', async () => {
+test('无固定频率按侧栏设置显示在今日待打卡，日历只展示实际记录', async () => {
     const value = habit(0, { goalType: 'count', target: 1, frequency: { type: 'none' }, reminderTimes: ['09:30'] });
     const { panel, calendar } = fixture(value, 0);
+    panel.plugin = { settings: {} };
+    panel.currentTab = 'today';
+    assert.deepEqual(panel.applyFilter([value]), []);
+    panel.plugin.settings.habitPanelShowNoFixedFrequencyInTodayPending = true;
+    assert.deepEqual(panel.applyFilter([value]), [value]);
+    panel.plugin.settings.habitPanelShowNoFixedFrequencyInTodayPending = false;
+    assert.deepEqual(panel.applyFilter([value]), []);
     panel.currentTab = 'all';
     assert.deepEqual(panel.applyFilter([value]), [value]);
-    for (const tab of ['today', 'tomorrow', 'todayCompleted']) {
+    panel.plugin.settings.habitPanelShowNoFixedFrequencyInTodayPending = true;
+    for (const tab of ['tomorrow', 'todayCompleted']) {
         panel.currentTab = tab;
         assert.deepEqual(panel.applyFilter([value]), []);
     }
@@ -249,6 +263,8 @@ test('无固定频率在全部习惯可打卡，日历只展示实际记录', as
     await calendar.addHabitEventsToList(empty, date, date);
     assert.equal(empty.length, 0);
     value.checkIns[date] = { count: 1, status: ['✅'], timestamp: `${date} 09:30:00` };
+    panel.currentTab = 'today';
+    assert.deepEqual(panel.applyFilter([value]), []);
     const events = [];
     await calendar.addHabitEventsToList(events, date, '2026-10-09');
     assert.ok(events.some(event => event.extendedProps.type === 'habit'));

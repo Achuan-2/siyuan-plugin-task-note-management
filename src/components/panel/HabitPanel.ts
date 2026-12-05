@@ -468,6 +468,7 @@ export class HabitPanel {
     private showMoreMenu(event: MouseEvent) {
         try {
             const menu = new Menu("habitMoreMenu");
+            const showNoFixedFrequency = this.plugin?.settings?.habitPanelShowNoFixedFrequencyInTodayPending === true;
 
             // 显示设置
             menu.addItem({
@@ -490,6 +491,21 @@ export class HabitPanel {
                                 habitPanelShowCompletedInTodayPending: this.showCompletedHabitsInTodayPending,
                             });
                             void this.loadHabits();
+                        }
+                    },
+                    {
+                        icon: showNoFixedFrequency ? 'iconSelect' : '',
+                        label: i18n('habitPanelShowNoFixedFrequencyInTodayPending'),
+                        click: async () => {
+                            const saved = await this.savePanelSettings({
+                                habitPanelShowNoFixedFrequencyInTodayPending: !showNoFixedFrequency,
+                            });
+                            if (this.disposed) return;
+                            if (!saved) {
+                                showMessage(i18n('saveFailed'), 3000, 'error');
+                                return;
+                            }
+                            await this.loadHabits();
                         }
                     },
                     {
@@ -903,7 +919,8 @@ export class HabitPanel {
         // 排除已放弃和已结束的习惯
         const activeHabits = habits.filter(h => !h.abandoned && !this.isHabitEnded(h));
         const todayBuckets = getTodayHabitBuckets(activeHabits, today, {
-            getPomodoroFocusMinutes: (habitId, date) => this.getHabitFocusMinutesByDate(habitId, date)
+            getPomodoroFocusMinutes: (habitId, date) => this.getHabitFocusMinutesByDate(habitId, date),
+            includeNoFixedFrequency: this.plugin?.settings?.habitPanelShowNoFixedFrequencyInTodayPending === true,
         });
 
         switch (this.currentTab) {

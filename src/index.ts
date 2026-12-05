@@ -256,6 +256,7 @@ export const DEFAULT_SETTINGS = {
     habitPanelSortOrder: 'desc',
     habitPanelSelectedGroups: [] as string[],
     habitPanelCheckInDaysMode: 'total' as 'total' | 'streak',
+    habitPanelShowNoFixedFrequencyInTodayPending: false,
     habitPanelShowLastSevenDays: false,
     habitPanelViewMode: 'standard' as 'standard' | 'mini',
     // 日历上传：ICS云端同步配置
