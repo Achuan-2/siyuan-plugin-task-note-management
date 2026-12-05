@@ -32,10 +32,15 @@ import {
     applyTaskNoteMetadata,
     buildTaskNoteMetadata,
     loadTaskNote,
+    resolveExpandedInstanceNoteFields,
     saveTaskNote,
 } from "../../utils/taskNoteStorage";
 import { getHabitGoalType } from "../../utils/habitUtils";
+import { ReminderSaveConflict } from "../../utils/reminderDraft";
+import { cloneTaskData, equalTaskData } from "../../utils/taskUndoPatch";
+import { TaskSyncBusy } from "../../utils/taskSyncGate";
 import {
+    START_DATE_ONLY_OVERDUE_TASK_KEY,
     getGlobalStartDateOnlyOverdue,
     getStartDateOnlyOverdueOverrideValue,
     shouldTreatStartDateOnlyAsOverdue,
@@ -63,6 +68,26 @@ type CustomReminderTimeItem = {
     everyDay?: boolean;
 };
 
+const DEFAULT_REPEAT_CONFIG: RepeatConfig = { enabled: false, type: 'daily', interval: 1, endType: 'never' };
+
+const EDITABLE_TASK_FIELDS = [
+    'title', 'parentId', 'blockId', 'docId', 'url', 'date', 'time', 'endDate', 'endTime',
+    'priority', 'categoryId', 'projectId', 'linkedHabitId', 'linkedHabitSyncPomodoroToday',
+    'linkedHabitAutoCheckInOnComplete', 'linkedHabitAutoCheckInOptionKey',
+    'linkedHabitAutoCheckInEmoji', 'customGroupId', 'milestoneId', 'tagIds',
+    'reminderTimes', 'customReminderTime', 'estimatedPomodoroDuration', 'customProgress',
+    'isAvailableToday', 'availableStartDate', 'hideInCalendar', 'pinned', 'kanbanStatus',
+    'completed', 'completedTime', START_DATE_ONLY_OVERDUE_TASK_KEY, 'reminderSkipWeekendMode',
+    'reminderSkipWeekends', 'reminderSkipHolidays',
+];
+
+function editableTaskSnapshot(task: any, instanceDate?: string): any {
+    if (!task) return undefined;
+    const fields = Object.fromEntries(EDITABLE_TASK_FIELDS.map(key => [key, task[key]]));
+    const { instances, ...repeat } = task.repeat || {};
+    return { fields, repeat, instance: instanceDate ? instances?.[instanceDate] : undefined };
+}
+
 export class QuickReminderDialog {
     private static activeDialogs: Map<string, QuickReminderDialog> = new Map();
     private dialog: Dialog;
@@ -75,6 +100,8 @@ export class QuickReminderDialog {
     private savedSuccessfully: boolean = false;
     private blockId?: string;
     private reminder?: any;
+    private localEditSnapshot?: { id: string; instanceDate?: string; values: any };
+    private noteAtOpen = '';
     private onSaved?: (modifiedReminder?: any) => void;
     private mode: 'quick' | 'block' | 'edit' | 'batch_edit' | 'note' = 'quick'; // 模式：快速创建、块绑定创建、编辑、批量编辑、仅备注
 
@@ -101,6 +128,7 @@ export class QuickReminderDialog {
         }
 
         this.currentNote = initialNote;
+        this.noteAtOpen = initialNote;
         this.noteDirty = false;
 
         this.noteEditor = new LiteProtyleEditor({
@@ -136,6 +164,7 @@ export class QuickReminderDialog {
             this.noteLoadPromise = loadTaskNote(this.plugin, this.reminder)
                 .then((loaded) => {
                     this.noteLoaded = true;
+                    this.noteAtOpen = loaded || '';
                     if (!this.noteDirty && this.noteEditor) {
                         this.currentNote = loaded || '';
                         this.noteEditor.setMarkdown(this.currentNote);
@@ -154,7 +183,7 @@ export class QuickReminderDialog {
         this.sessionUploadedAssets.clear();
         void (async () => {
             try {
-                const data = finalReminderData || await this.plugin?.loadReminderData?.();
+                const data = (await this.plugin?.loadReminderData?.()) || finalReminderData;
                 if (data && typeof data === 'object') {
                     await reconcileRemovedTaskAssets(candidates, data);
                 }
@@ -179,6 +208,18 @@ export class QuickReminderDialog {
             isRepeatInstance: options?.isRepeatInstance,
             parentHasNote: options?.parentHasNote,
         });
+    }
+
+    private async confirmNoteIsCurrent(task: any, note: string, instanceDate?: string): Promise<void> {
+        const noteTask = instanceDate ? {
+            ...task, ...resolveExpandedInstanceNoteFields(task, getRepeatInstanceState(task, instanceDate), instanceDate),
+            id: `${task.id}_${instanceDate}`, originalId: task.id, isInstance: true,
+        } : task;
+        const current = await loadTaskNote(this.plugin, noteTask, { forceReload: true });
+        if (current.trim() !== this.noteAtOpen.trim() && current.trim() !== note.trim()) {
+            showMessage(i18n('taskSaveConflict'), 4000, 'error');
+            throw new ReminderSaveConflict();
+        }
     }
 
     private showImageModal(src: string, title?: string) {
@@ -650,12 +691,7 @@ export class QuickReminderDialog {
         this.projectManager = ProjectManager.getInstance(this.plugin);
         this.habitGroupManager = HabitGroupManager.getInstance();
         this.pomodoroRecordManager = PomodoroRecordManager.getInstance(this.plugin);
-        this.repeatConfig = this.reminder?.repeat || {
-            enabled: false,
-            type: 'daily',
-            interval: 1,
-            endType: 'never'
-        };
+        this.repeatConfig = this.reminder?.repeat || { ...DEFAULT_REPEAT_CONFIG };
 
         // 创建事件处理器
         this.reminderUpdatedHandler = () => {
@@ -2811,6 +2847,20 @@ export class QuickReminderDialog {
                     }
                 } catch (err) {
                     console.warn('QuickReminderDialog: failed to load original spanning task:', err);
+                }
+            }
+
+            if (this.mode === 'edit' && this.reminder?.id && !this.reminder.isSubscribed && !this.skipSave && !this.readOnly) {
+                const instanceDate = this.isInstanceEdit ? this.reminder.instanceDate : undefined;
+                const id = instanceDate ? this.reminder.originalId : this.reminder.id;
+                const latest = (await this.plugin.loadReminderData())[id];
+                this.localEditSnapshot = { id, instanceDate, values: cloneTaskData(editableTaskSnapshot(latest, instanceDate)) };
+                if (latest && !instanceDate && !this.editFutureInstancesOnly) {
+                    if (this.defaultProjectId === this.reminder.projectId) this.defaultProjectId = latest.projectId;
+                    if (this.defaultCustomGroupId === this.reminder.customGroupId) this.defaultCustomGroupId = latest.customGroupId;
+                    if (this.defaultMilestoneId === this.reminder.milestoneId) this.defaultMilestoneId = latest.milestoneId;
+                    this.repeatConfig = latest.repeat || { ...DEFAULT_REPEAT_CONFIG };
+                    this.reminder = latest;
                 }
             }
 
@@ -6631,6 +6681,11 @@ export class QuickReminderDialog {
         const isSubscribed = !!this.reminder.isSubscribed;
         const targetNoteId = isInstance && originalId && instanceDate ? `${originalId}_${instanceDate}` : this.reminder.id;
 
+        if (!isSubscribed && (!this.noteDirty || note.trim() === this.noteAtOpen.trim())) {
+            this.destroyDialog();
+            return;
+        }
+
         if (isSubscribed) {
             const optimisticReminder = {
                 ...this.reminder,
@@ -6675,9 +6730,14 @@ export class QuickReminderDialog {
 
         // 先落盘 notes/<id>.md 再通知卡片刷新，确保卡片读取到最新正文与 revision
         try {
-            const reminderData = await this.plugin.loadReminderData();
+            const reminderData = await this.plugin.loadReminderData(true);
             const originalTask = isInstance ? reminderData[originalId] : reminderData[this.reminder.id];
             const prevInstanceState = isInstance ? originalTask?.repeat?.instances?.[instanceDate] : undefined;
+            if (!originalTask) {
+                showMessage(i18n('taskSaveConflict'), 4000, 'error');
+                throw new ReminderSaveConflict();
+            }
+            await this.confirmNoteIsCurrent(originalTask, note, isInstance ? instanceDate : undefined);
             const prevAssets = isInstance
                 ? (prevInstanceState?.noteAssets || [])
                 : (originalTask?.noteAssets || this.reminder.noteAssets || []);
@@ -6703,7 +6763,7 @@ export class QuickReminderDialog {
                     noteAssets: metadata.noteAssets,
                     note: undefined,
                 };
-                await this.saveInstanceModification(instanceNotePatch);
+                await this.saveInstanceModification(instanceNotePatch, reminderData);
             } else if (reminderData[this.reminder.id]) {
                 applyTaskNoteMetadata(reminderData[this.reminder.id], metadata);
                 await this.plugin.saveReminderData(reminderData);
@@ -6717,7 +6777,8 @@ export class QuickReminderDialog {
             this.destroyDialog();
         } catch (error) {
             console.error("Failed to save note:", error);
-            showMessage(i18n("saveFailed"), 3000, 'error');
+            if (error instanceof TaskSyncBusy) showMessage(i18n('taskSaveSyncBusy'), 4000, 'error');
+            else if (!(error instanceof ReminderSaveConflict)) showMessage(i18n("saveFailed"), 3000, 'error');
         }
     }
 
@@ -6767,7 +6828,9 @@ export class QuickReminderDialog {
         if (this.noteLoadPromise) {
             await this.noteLoadPromise;
         }
-        const note = this.noteEditor ? this.noteEditor.getMarkdown() : undefined;
+        const editorNote = this.noteEditor?.getMarkdown();
+        const note = this.mode === 'edit' && !this.reminder?.isSubscribed &&
+            (!this.noteDirty || editorNote?.trim() === this.noteAtOpen.trim()) ? undefined : editorNote;
         const priority = selectedPriority?.getAttribute('data-priority') || 'none';
 
         // 获取多分类ID
@@ -7089,6 +7152,18 @@ export class QuickReminderDialog {
             }
 
             const reminderData: any = await this.plugin.loadReminderData(true);
+            if (this.localEditSnapshot) {
+                const { id, instanceDate, values } = this.localEditSnapshot;
+                const task = reminderData[id];
+                const snapshot = cloneTaskData(editableTaskSnapshot(task, instanceDate));
+                if (!task || !equalTaskData(values, snapshot)) {
+                    showMessage(i18n('taskSaveConflict'), 4000, 'error');
+                    return;
+                }
+                if (note !== undefined) {
+                    await this.confirmNoteIsCurrent(task, note, instanceDate);
+                }
+            }
             const boundBlocksToRefresh = new Set<string>();
 
             let reminder: any;
@@ -7157,7 +7232,7 @@ export class QuickReminderDialog {
                         originalId: this.reminder.originalId,
                         instanceDate: this.reminder.instanceDate,
                         ...instanceModification
-                    });
+                    }, reminderData);
                     this.savedSuccessfully = true;
                     this.cleanupSessionUploadedAssets?.(reminderData);
 
@@ -7580,7 +7655,11 @@ export class QuickReminderDialog {
         } catch (error) {
             console.error("Failed to save quick reminder:", error);
             // 保存失败时保留表单，用户可以重试。
-            showMessage(this.mode === 'edit' ? i18n("updateReminderFailed") : i18n("saveReminderFailed"));
+            if (error instanceof TaskSyncBusy) {
+                showMessage(i18n('taskSaveSyncBusy'), 4000, 'error');
+            } else if (!(error instanceof ReminderSaveConflict)) {
+                showMessage(this.mode === 'edit' ? i18n("updateReminderFailed") : i18n("saveReminderFailed"));
+            }
         } finally {
             this.isSaving = false;
             if (confirmBtn) confirmBtn.disabled = false;
@@ -7590,12 +7669,10 @@ export class QuickReminderDialog {
     /**
      * 保存重复事件实例的修改
      */
-    private async saveInstanceModification(instanceData: any) {
+    private async saveInstanceModification(instanceData: any, reminderData: Record<string, any>) {
         try {
             const originalId = instanceData.originalId;
             const instanceDate = instanceData.instanceDate;
-
-            const reminderData = await this.plugin.loadReminderData();
 
             if (!reminderData[originalId]) {
                 throw new Error(i18n("originalEventMissing"));

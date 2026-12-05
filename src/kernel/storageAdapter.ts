@@ -24,6 +24,7 @@ export function createKernelStorage(): KernelStorage {
                 const obj: IDataObject = await storage.get(path);
                 const text = await obj.text();
                 if (!text || text.trim() === "") {
+                    if (path === REMINDER_DATA_FILE) throw new Error("reminder.json is empty");
                     return null;
                 }
                 return JSON.parse(text);

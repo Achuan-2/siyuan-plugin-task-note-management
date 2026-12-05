@@ -147,7 +147,7 @@ export function buildTaskTreeCopy(data: Record<string, any>, target: any): { roo
 /** 两个面板共用串行写入，成功后统一刷新视图、通知和绑定块，并提供整棵子树撤回。 */
 export function duplicateTaskTree(plugin: any, target: any): Promise<TaskActionUndo> {
     const pending = (copyQueues.get(plugin) || Promise.resolve()).then(async () => {
-        const data = cloneTaskData(await plugin.loadReminderData() || {});
+        const data = await plugin.loadReminderData();
         const { tasks } = buildTaskTreeCopy(data, target);
         // 复制拆分存储的备注文件 notes/<任务ID>.md
         for (const copiedTask of Object.values(tasks)) {

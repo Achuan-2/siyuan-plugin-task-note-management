@@ -3,6 +3,8 @@
     "taskActionUndone": "Action undone",
     "taskAbandoned": "Task abandoned",
     "taskUndoConflict": "The task has changed again. This action can no longer be undone.",
+    "taskSaveConflict": "Task data has changed. Refresh and review the latest values before saving again.",
+    "taskSaveSyncBusy": "SiYuan is syncing. Try saving again after sync finishes.",
     "taskUndoFailed": "Undo failed. Please try again.",
     "documentMetadataNotReady": "SiYuan document metadata is not ready. Wait for the notebook to finish loading and try again. Rebuild the index if the error persists.",
     "documentPathAmbiguous": "The save path contains documents with the same name. Select an unambiguous parent path.",

@@ -45,14 +45,14 @@ import { resolveAudioPath, playTaskCompleteSound as playTaskCompleteSoundUtil, p
 import { showVipDialog } from "./components/vip/VipDialog";
 import { performDataMigration } from "./components/dataManager/dataMigration";
 import { initIcsSync, initIcsSubscriptionSync, handleIcsSyncSettingsChange, cleanupIcsSync } from "./utils/icsSync";
-import { cleanReminderItem } from "./utils/reminderLoadUtils";
+import { createReminderDraft, prepareReminderSave, ReminderSaveConflict } from "./utils/reminderDraft";
+import { TaskSyncGate } from "./utils/taskSyncGate";
 import {
     buildTaskNoteIndex,
     cleanupDeletedTaskNotes,
     diffTaskNoteIndex,
     getTaskNotePreviewText,
     invalidateTaskNoteCache,
-    type TaskNoteIndex,
 } from "./utils/taskNoteStorage";
 import { createPomodoroCache } from './utils/pomodoroCache';
 import type { PomodoroStoreAdapter } from './utils/pomodoroStore';
@@ -428,7 +428,7 @@ export default class ReminderPlugin extends Plugin {
     private preserveStandalonePomodoroOnUnload: boolean = false;
 
     private reminderDataCache: any = null;
-    private persistedTaskNoteIndex: TaskNoteIndex | null = null;
+    private readonly taskSync = new TaskSyncGate();
     private projectDataCache: any = null;
     private statusDataCache: any = null;
     private categoriesDataCache: any = null;
@@ -579,43 +579,47 @@ export default class ReminderPlugin extends Plugin {
      */
     public async loadReminderData(update: boolean = false): Promise<any> {
         if (!update && this.reminderDataCache) {
-            return this.reminderDataCache;
+            return createReminderDraft(this.reminderDataCache);
         }
-        return this.dedupeDataLoad('reminder', update, async () => {
+        const snapshot = await this.dedupeDataLoad('reminder', update, async () => {
             try {
-                const data = await this.loadData(REMINDER_DATA_FILE);
+                const data = await this.taskSync.read(() => this.loadData(REMINDER_DATA_FILE));
                 this.reminderDataCache = data || {};
-                this.persistedTaskNoteIndex = buildTaskNoteIndex(this.reminderDataCache);
                 return this.reminderDataCache;
             } catch (error) {
                 console.error('Failed to load reminder data:', error);
                 throw error;
             }
         });
+        return createReminderDraft(snapshot);
     }
     /**
      * 保存提醒数据，并更新缓存
      * @param data 提醒数据
      */
-    public async saveReminderData(data: any): Promise<void> {
-        const previousIndex = this.persistedTaskNoteIndex;
-        if (data && typeof data === 'object') {
-            for (const key of Object.keys(data)) {
-                if (data[key]) {
-                    cleanReminderItem(data[key]);
+    public async saveReminderData(data: any, source = data): Promise<void> {
+        try {
+            const changes = prepareReminderSave(data, source);
+            const { before, after } = await this.protectedStorage.update<Record<string, any>>(
+                REMINDER_DATA_FILE, 'object', latest => changes.apply(latest || {}),
+                read => this.taskSync.read(read),
+            );
+            changes.committed();
+            this.reminderDataCache = after || {};
+            this.data[REMINDER_DATA_FILE] = after;
+            if (before && before !== after) {
+                const { removedTasks, keepNoteIds } = diffTaskNoteIndex(buildTaskNoteIndex(before), after);
+                if (removedTasks.length > 0) {
+                    void cleanupDeletedTaskNotes(this, removedTasks, after, { keepNoteIds }).catch(err => {
+                        console.warn('Failed to cleanup deleted reminder notes:', err);
+                    });
                 }
             }
-        }
-        await this.saveData(REMINDER_DATA_FILE, data);
-        this.reminderDataCache = data;
-        this.persistedTaskNoteIndex = buildTaskNoteIndex(data);
-        if (previousIndex && previousIndex.size > 0) {
-            const { removedTasks, keepNoteIds } = diffTaskNoteIndex(previousIndex, data);
-            if (removedTasks.length > 0) {
-                void cleanupDeletedTaskNotes(this, removedTasks, data, { keepNoteIds }).catch(err => {
-                    console.warn('Failed to cleanup deleted reminder notes:', err);
-                });
+        } catch (error) {
+            if (error instanceof ReminderSaveConflict) {
+                showMessage(i18n('taskSaveConflict'), 4000, 'error');
             }
+            throw error;
         }
     }
 
@@ -1665,6 +1669,14 @@ export default class ReminderPlugin extends Plugin {
     }
 
     async onload() {
+        const trackSync = (event: CustomEvent) => {
+            if (event.detail?.cmd === 'syncing') this.taskSync.onSyncing(event.detail.code);
+        };
+        this.eventBus.on('ws-main', trackSync);
+        this.addCleanup(() => {
+            this.eventBus.off('ws-main', trackSync);
+            this.taskSync.release();
+        });
         // 初始化移动端（手机+平板）检测
         this.isInMobileApp = isInMobileApp();
 

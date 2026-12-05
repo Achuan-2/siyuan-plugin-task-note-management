@@ -16,6 +16,7 @@ import { i18n } from "../pluginInstance";
 import { getTaskBoundBlockId } from './taskTitleLinks';
 import { TaskHierarchyIndex } from './taskHierarchy';
 import { cloneTaskData } from './taskUndoPatch';
+import { carryReminderBaseline } from './reminderDraft';
 
 const didaSubscriptionOperations = new WeakMap<object, Map<string, Promise<unknown>>>();
 
@@ -355,7 +356,7 @@ export async function getAllReminders(
             }
         }
 
-        return allReminders;
+        return carryReminderBaseline(allReminders, mainReminders, projectId);
     } catch (error) {
         console.error('Failed to get all reminders:', error);
         // 撤回等写入操作不能把读取失败当成任务已被删除。
@@ -872,10 +873,6 @@ export async function deleteDidaSubscriptionTasks(plugin: any, reminders: readon
 
 export async function saveReminders(plugin: any, allReminders: any): Promise<void> {
     try {
-        if (plugin && allReminders) {
-            plugin.reminderDataCache = allReminders;
-        }
-
         const localReminders: any = {};
         const subRemindersBySubId: { [subId: string]: any } = {};
 
@@ -911,7 +908,7 @@ export async function saveReminders(plugin: any, allReminders: any): Promise<voi
         });
 
         // Save local reminders
-        await plugin.saveReminderData(localReminders);
+        await plugin.saveReminderData(localReminders, allReminders);
 
         // Save each subscription's tasks
         let subscriptionMetaChanged = false;

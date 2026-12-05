@@ -4,7 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const ts = require('typescript');
 const { createKernelLoader } = require('./helpers/kernel-loader.cjs');
-const { ProtectedJsonStorage } = createKernelLoader()('src/utils/protectedJsonStorage.ts');
+const load = createKernelLoader();
+const { ProtectedJsonStorage } = load('src/utils/protectedJsonStorage.ts');
+const { carryReminderBaseline, createReminderDraft, prepareReminderSave, ReminderSaveConflict } =
+    load('src/utils/reminderDraft.ts');
+const { buildTaskNoteIndex, diffTaskNoteIndex } = load('src/utils/taskNoteStorage.ts');
+const { TaskSyncGate, TaskSyncBusy } = load('src/utils/taskSyncGate.ts');
 
 function response(value, status = 200) {
     return new Response(typeof value === 'string' ? value : JSON.stringify(value), { status });
@@ -181,12 +186,153 @@ const js = ts.transpileModule(`class Fixture { ${members.map(m => m.getText(ast)
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText;
 const PluginFixture = new Function('REMINDER_DATA_FILE', 'SETTINGS_FILE', 'HABIT_DATA_FILE', 'HABIT_CHECKIN_DIR',
-    'HABIT_CHECKIN_DATA_KEYS', 'cleanReminderItem', 'console', `${js}; return Fixture;`)(
+    'HABIT_CHECKIN_DATA_KEYS', 'createReminderDraft', 'prepareReminderSave', 'ReminderSaveConflict',
+    'buildTaskNoteIndex', 'diffTaskNoteIndex', 'cleanupDeletedTaskNotes', 'showMessage', 'i18n', 'console',
+    `${js}; return Fixture;`)(
     'reminder.json', 'reminder-settings.json', 'habit.json', 'habitCheckin', ['checkIns', 'hasNotify', 'totalCheckIns'],
-    () => {}, { error() {}, warn() {} });
+    createReminderDraft, prepareReminderSave, ReminderSaveConflict, buildTaskNoteIndex, diffTaskNoteIndex,
+    async () => {}, () => {}, key => key, { error() {}, warn() {} });
+
+function reminderFixture(initial) {
+    const f = fixture(initial);
+    const p = new PluginFixture();
+    p.data = {};
+    p.protectedStorage = f.storage;
+    p.dedupeDataLoad = (_key, _update, task) => task();
+    p.taskSync = new TaskSyncGate();
+    p.loadData = file => f.storage.load(file, 'object');
+    return { f, p };
+}
+
+test('思源开始同步后，任务保存等待同步落盘再合并', async () => {
+    const { f, p } = reminderFixture({ a: { title: '旧 A' }, b: { title: '旧 B' } });
+    const draft = await p.loadReminderData(true);
+    draft.b.title = '本机 B';
+    p.taskSync.onSyncing(0);
+    const pending = p.saveReminderData(draft);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.reads, 1);
+    assert.equal(f.writes.length, 0);
+    f.value.a.title = '同步 A';
+    p.taskSync.onSyncing(1);
+    await pending;
+    assert.deepEqual(f.value, { a: { title: '同步 A' }, b: { title: '本机 B' } });
+});
+
+test('保存预读期间开始同步，丢弃首次读到的结果并重新读取', async () => {
+    const { f, p } = reminderFixture({ a: { title: '旧 A' }, b: { title: '旧 B' } });
+    const draft = await p.loadReminderData(true);
+    draft.b.title = '本机 B';
+    f.read = () => {
+        const old = response(f.value);
+        f.value.a.title = '同步 A';
+        p.taskSync.onSyncing(0);
+        p.taskSync.onSyncing(1);
+        f.read = null;
+        return old;
+    };
+    await p.saveReminderData(draft);
+    assert.equal(f.reads, 3);
+    assert.deepEqual(f.value, { a: { title: '同步 A' }, b: { title: '本机 B' } });
+});
+
+test('等待同步超时不写盘，收到结束通知后仍能保存同一个草稿', async () => {
+    const { f, p } = reminderFixture({ task: { title: '旧标题' } });
+    p.taskSync = new TaskSyncGate(15);
+    const draft = await p.loadReminderData(true);
+    draft.task.title = '本机标题';
+    p.taskSync.onSyncing(0);
+    await assert.rejects(p.saveReminderData(draft), TaskSyncBusy);
+    assert.equal(f.writes.length, 0);
+    p.taskSync.onSyncing(2);
+    await p.saveReminderData(draft);
+    assert.equal(f.value.task.title, '本机标题');
+});
+
+test('任务保存前同步落盘，保留新标题、新增任务、删除及重复实例状态', async () => {
+    const { f, p } = reminderFixture({
+        a: { title: '旧标题' },
+        b: { title: '本机编辑', repeat: { instances: { '2026-12-01': { completed: false } } } },
+        deleted: { title: '将删除' },
+    });
+    const draft = await p.loadReminderData(true);
+    draft.b.repeat.instances['2026-12-01'].completed = true;
+    assert.equal((await p.loadReminderData()).b.repeat.instances['2026-12-01'].completed, false);
+    f.value.a.title = '同步的新标题';
+    f.value.b.repeat.instances['2026-12-02'] = { completed: true };
+    f.value.added = { title: '同步新增' };
+    delete f.value.deleted;
+    // 宿主通知可能已经刷新了缓存，但编辑必须继续使用读取草稿时的基线。
+    await p.loadReminderData(true);
+    await p.saveReminderData(draft);
+    assert.deepEqual(f.value, {
+        a: { title: '同步的新标题' },
+        b: { title: '本机编辑', repeat: { instances: {
+            '2026-12-01': { completed: true }, '2026-12-02': { completed: true },
+        } } },
+        added: { title: '同步新增' },
+    });
+    assert.equal((await p.loadReminderData()).a.title, '同步的新标题');
+});
+
+test('并发保存同一任务的不同字段，以及重试已落盘的操作', async () => {
+    const { f, p } = reminderFixture({ task: { title: '旧标题', date: '2026-12-01' } });
+    const [first, second, retry] = await Promise.all([
+        p.loadReminderData(true), p.loadReminderData(), p.loadReminderData(),
+    ]);
+    first.task.title = retry.task.title = '新标题';
+    second.task.date = '2026-12-05';
+    first.task.updatedAt = '2026-12-05T00:00:00Z';
+    second.task.updatedAt = '2026-12-05T00:01:00Z';
+    await Promise.all([p.saveReminderData(first), p.saveReminderData(second)]);
+    await p.saveReminderData(retry);
+    assert.deepEqual(f.value.task, {
+        title: '新标题', date: '2026-12-05', updatedAt: '2026-12-05T00:01:00Z',
+    });
+    assert.equal(f.writes.length, 2);
+});
+
+test('同字段冲突拒绝整批写入，编辑期间被删除的任务不会复活', async () => {
+    const { f, p } = reminderFixture({ a: { title: '旧标题' }, b: { title: 'B' } });
+    const draft = await p.loadReminderData(true);
+    draft.a.title = '本机标题';
+    draft.b.completed = true;
+    f.value.a.title = '云端标题';
+    await assert.rejects(p.saveReminderData(draft), ReminderSaveConflict);
+    delete f.value.a;
+    await assert.rejects(p.saveReminderData(draft), ReminderSaveConflict);
+    assert.equal(f.writes.length, 0);
+    assert.deepEqual(f.value, { b: { title: 'B' } });
+});
+
+test('筛选后的项目草稿删除任务时保留其他项目和同步新增任务', async () => {
+    const { f, p } = reminderFixture({
+        a: { projectId: 'project' }, b: { projectId: 'project' }, other: { projectId: 'other' },
+    });
+    const source = await p.loadReminderData(true);
+    const filtered = carryReminderBaseline({ a: source.a, b: source.b }, source, 'project');
+    f.value.added = { projectId: 'project' };
+    await p.saveReminderData({ b: source.b }, filtered);
+    assert.deepEqual(f.value, { b: source.b, other: source.other, added: { projectId: 'project' } });
+    await p.saveReminderData({ b: source.b }, filtered);
+    assert.equal(f.writes.length, 1);
+});
+
+test('没有基线或保存前预读失败时禁止盲写，可靠重读后可以重试', async () => {
+    const { f, p } = reminderFixture({ task: { title: '旧标题' } });
+    await assert.rejects(p.saveReminderData({}), ReminderSaveConflict);
+    const draft = await p.loadReminderData(true);
+    draft.task.title = '新标题';
+    f.read = () => response('failed', 503);
+    await assert.rejects(p.saveReminderData(draft), /读取失败/);
+    assert.equal(f.writes.length, 0);
+    f.read = null;
+    await p.saveReminderData(draft);
+    assert.equal(f.value.task.title, '新标题');
+});
 
 test('index：任务刷新失败保留原缓存，首次失败不生成空缓存', async () => {
-    const p = new PluginFixture();
+    const { p } = reminderFixture({});
     const original = { task: { title: '原任务' } };
     p.reminderDataCache = original;
     p.loadData = async () => { throw new Error('read failed'); };

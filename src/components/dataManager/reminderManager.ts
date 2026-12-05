@@ -1,5 +1,6 @@
 import type { ReminderItem, ReminderData, ReminderTime } from "../../types/reminder";
-import { getEnvironmentSafeAllReminders, cleanReminderItem } from "../../utils/reminderLoadUtils";
+import { getEnvironmentSafeAllReminders } from "../../utils/reminderLoadUtils";
+import { createReminderDraft, prepareReminderSave } from "../../utils/reminderDraft";
 import { ReminderTaskLogic } from "../../utils/reminderTaskLogic";
 import { getLogicalDateString } from "../../utils/dateUtils";
 import {
@@ -114,7 +115,7 @@ export class ReminderManager {
     /** 串行执行内核任务写操作，并在执行时读取最新数据，避免旧快照覆盖面板修改。 */
     private runMutation<T>(operation: (reminders: ReminderData) => Promise<T>): Promise<T> {
         const pending = this.mutationQueue.then(async () => {
-            const reminders = await this.loadReminders();
+            const reminders = createReminderDraft(await this.loadReminders());
             return operation(reminders);
         });
         // 单次失败仍返回给调用方，但不阻断后续操作。
@@ -123,12 +124,10 @@ export class ReminderManager {
     }
 
     private async saveReminders(reminders: ReminderData): Promise<void> {
-        for (const key of Object.keys(reminders)) {
-            if (reminders[key]) {
-                cleanReminderItem(reminders[key]);
-            }
-        }
-        await this.plugin.saveData(REMINDER_DATA_FILE, reminders);
+        const changes = prepareReminderSave(reminders);
+        const next = changes.apply(await this.loadReminders());
+        if (next) await this.plugin.saveData(REMINDER_DATA_FILE, next);
+        changes.committed();
     }
 
     async getAllReminders(): Promise<ReminderData> {

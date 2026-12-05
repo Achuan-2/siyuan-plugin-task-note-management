@@ -4,6 +4,7 @@ import { updateBindBlockAtrrs } from '../api';
 import { i18n } from '../pluginInstance';
 import { getAllReminders, getNewDidaRepeatCompletions, saveReminders } from './icsSubscription';
 import { cleanReminderItem } from './reminderLoadUtils';
+import { carryReminderBaseline } from './reminderDraft';
 import { applyTaskUndoPatches, cloneTaskData, createTaskUndoPatches, type TaskUndoPatch } from './taskUndoPatch';
 import {
     diffRemovedTasksAndInstances,
@@ -72,23 +73,24 @@ export class TaskActionUndo {
         // 本地操作只写完整的本地任务，避免为撤回一个任务重读、同步所有订阅。
         const localTasks = Object.fromEntries(Object.entries(data).filter(
             ([, task]: [string, any]) => !(task?.isSubscribed && task.subscriptionId)));
-        await this.plugin.saveReminderData(localTasks);
+        await this.plugin.saveReminderData(localTasks, data);
     }
 
     async undo(): Promise<boolean> {
         if (this.patches.length === 0 || this.plugin.storageDisposed) return false;
         // 插件缓存是最新的完整本地数据，不使用可能过期的视图快照。
         // 涉及订阅时仍走严格的全量读取和订阅持久化流程。
-        const current = snapshot(this.touchesSubscription
+        const latest = this.touchesSubscription
             ? await getAllReminders(this.plugin, undefined, true, undefined, { strict: true })
-            : await this.plugin.loadReminderData());
+            : await this.plugin.loadReminderData();
+        const current = snapshot(latest);
         if (this.plugin.storageDisposed) return false;
         const restored = applyTaskUndoPatches(current, this.patches);
         if (!restored) {
             showMessage(i18n('taskUndoConflict'), 3000, 'error');
             return false;
         }
-        await this.saveChanges(restored);
+        await this.saveChanges(carryReminderBaseline(restored, latest));
         if (this.deletedNotesSnapshot.size > 0) {
             await restoreTaskNotesFromSnapshot(this.plugin, this.deletedNotesSnapshot).catch(err => {
                 console.warn('Failed to restore task notes after undo:', err);

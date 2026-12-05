@@ -105,28 +105,50 @@ export class ProtectedJsonStorage {
         });
     }
 
+    private async readCurrent(file: string, shape: JsonShape, state: FileState): Promise<any> {
+        try {
+            const data = await this.readFile(file, shape);
+            if (data === null && state.existed) {
+                throw new Error(`${file}: 已有文件意外缺失，已阻止用空数据覆盖`);
+            }
+            state.loaded = true;
+            state.existed = data !== null;
+            state.blocked = false;
+            return data;
+        } catch (error) {
+            state.blocked = true;
+            throw error;
+        }
+    }
+
     load(file: string, shape: JsonShape): Promise<any> {
         const state = this.state(file);
         if (state.reading) return state.reading;
-        const pending = this.enqueue(state, async () => {
-            try {
-                const data = await this.readFile(file, shape);
-                if (data === null && state.existed) {
-                    throw new Error(`${file}: 已有文件意外缺失，已阻止用空数据覆盖`);
-                }
-                state.loaded = true;
-                state.existed = data !== null;
-                state.blocked = false;
-                return data;
-            } catch (error) {
-                state.blocked = true;
-                throw error;
-            }
-        });
+        const pending = this.enqueue(state, () => this.readCurrent(file, shape, state));
         state.reading = pending;
         const clear = () => { if (state.reading === pending) state.reading = undefined; };
         void pending.then(clear, clear);
         return pending;
+    }
+
+    /** 在同一个写入队列中读取最新文件、计算改动并保存。 */
+    update<T>(
+        file: string, shape: JsonShape,
+        apply: (current: T | null) => T | undefined,
+        readLatest: (read: () => Promise<T | null>) => Promise<T | null> = read => read(),
+    ): Promise<{ before: T | null; after: T | null }> {
+        const state = this.state(file);
+        state.reading = undefined;
+        return this.enqueue(state, async () => {
+            if (!this.options.canWrite()) throw new Error(`${file}: 当前插件不可写`);
+            const before = await readLatest(() => this.readCurrent(file, shape, state));
+            const after = apply(before);
+            if (after === undefined) return { before, after: before };
+            this.validate(file, after, shape);
+            if (!this.options.canWrite()) throw new Error(`${file}: 当前插件不可写`);
+            await this.writeFile(file, JSON.stringify(after), state);
+            return { before, after };
+        });
     }
 
     async save(file: string, data: any, shape: JsonShape): Promise<any> {
@@ -150,25 +172,29 @@ export class ProtectedJsonStorage {
                     throw error;
                 }
             }
-            try {
-                const body = new FormData();
-                body.append('path', this.path(file));
-                body.append('isDir', 'false');
-                body.append('app', this.options.appId());
-                body.append('file', new Blob([json], { type: 'application/json' }), file.split('/').pop());
-                const result = await this.request('/api/file/putFile', { method: 'POST', body }, async response => {
-                    if (!response.ok) throw new Error(`${file}: 保存失败 (HTTP ${response.status})`);
-                    const result = await response.json();
-                    if (result?.code !== 0) throw new Error(`${file}: 内核未确认保存成功 (${result?.code})`);
-                    return result;
-                });
-                state.existed = true;
-                return result;
-            } catch (error) {
-                // 网络失败时不能确定是否落盘；先重新读取，再决定后续编辑。
-                state.blocked = true;
-                throw error;
-            }
+            return this.writeFile(file, json, state);
         });
+    }
+
+    private async writeFile(file: string, json: string, state: FileState): Promise<any> {
+        try {
+            const body = new FormData();
+            body.append('path', this.path(file));
+            body.append('isDir', 'false');
+            body.append('app', this.options.appId());
+            body.append('file', new Blob([json], { type: 'application/json' }), file.split('/').pop());
+            const result = await this.request('/api/file/putFile', { method: 'POST', body }, async response => {
+                if (!response.ok) throw new Error(`${file}: 保存失败 (HTTP ${response.status})`);
+                const result = await response.json();
+                if (result?.code !== 0) throw new Error(`${file}: 内核未确认保存成功 (${result?.code})`);
+                return result;
+            });
+            state.existed = true;
+            return result;
+        } catch (error) {
+            // 网络失败时不能确定是否落盘；先重新读取，再决定后续编辑。
+            state.blocked = true;
+            throw error;
+        }
     }
 }
