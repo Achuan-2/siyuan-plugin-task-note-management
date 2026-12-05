@@ -12,6 +12,21 @@ export type HabitMemoSyncMode = "none" | "checkin" | "note";
 
 export type HabitCheckInDaysMode = "streak" | "total";
 
+export const HABIT_FILTER_OPTIONS = [
+    ['today', 'filterTodayPending'],
+    ['todayCompleted', 'filterTodayCompleted'],
+    ['yesterdayCompleted', 'filterYesterdayCompleted'],
+    ['tomorrow', 'filterTomorrow'],
+    ['noFixedFrequency', 'filterNoFixedFrequencyHabits'],
+    ['all', 'filterAll'],
+    ['ended', 'filterEnded'],
+    ['abandoned', 'filterAbandoned'],
+] as const;
+
+export type HabitFilter = typeof HABIT_FILTER_OPTIONS[number][0];
+export const DEFAULT_HABIT_FILTER = HABIT_FILTER_OPTIONS[0][0];
+export const TODAY_COMPLETED_HABIT_GROUP_ID = '__today_completed__';
+
 export interface HabitFrequencyLike extends MonthlyRepeatFields {
     type?: HabitFrequencyType;
     interval?: number;
@@ -412,21 +427,21 @@ export function formatHabitReminderTimeDisplay(entry: HabitReminderTimeEntry): s
     return entry.time;
 }
 
-export function getTodayHabitBuckets(
-    habits: HabitLike[],
+export function getTodayHabitBuckets<T extends HabitLike>(
+    habits: T[],
     today: string,
     options?: {
         getPomodoroFocusMinutes?: (habitId: string, logicalDate: string) => number;
         includeNoFixedFrequency?: boolean;
     }
 ): {
-    dueHabits: HabitLike[];
-    pendingHabits: HabitLike[];
-    completedHabits: HabitLike[];
+    dueHabits: T[];
+    pendingHabits: T[];
+    completedHabits: T[];
 } {
-    const dueHabits: HabitLike[] = [];
-    const pendingHabits: HabitLike[] = [];
-    const completedHabits: HabitLike[] = [];
+    const dueHabits: T[] = [];
+    const pendingHabits: T[] = [];
+    const completedHabits: T[] = [];
 
     for (const habit of habits) {
         if (habit?.abandoned === true || !isHabitActiveOnDate(habit, today)) continue;
@@ -443,6 +458,80 @@ export function getTodayHabitBuckets(
     }
 
     return { dueHabits, pendingHabits, completedHabits };
+}
+
+export function isHabitEndedOnDate(habit: HabitLike, date: string): boolean {
+    return !habit.abandoned && !!habit.endDate && habit.endDate < date;
+}
+
+export function filterHabits<T extends HabitLike>(
+    habits: T[],
+    filter: HabitFilter,
+    dates: { today: string; tomorrow: string; yesterday: string },
+    options?: Parameters<typeof getTodayHabitBuckets>[2]
+): T[] {
+    const { today, tomorrow, yesterday } = dates;
+    if (filter === 'abandoned') return habits.filter(habit => habit.abandoned);
+    if (filter === 'ended') return habits.filter(habit => isHabitEndedOnDate(habit, today));
+
+    const activeHabits = habits.filter(habit => !habit.abandoned && !isHabitEndedOnDate(habit, today));
+    switch (filter) {
+        case 'today':
+            return getTodayHabitBuckets(activeHabits, today, options).pendingHabits;
+        case 'todayCompleted':
+            return getTodayHabitBuckets(activeHabits, today, options).completedHabits;
+        case 'yesterdayCompleted':
+            return activeHabits.filter(habit => isHabitCompletedOnDate(habit, yesterday, options));
+        case 'tomorrow':
+            return activeHabits.filter(habit => isHabitActiveOnDate(habit, tomorrow) && shouldCheckInOnDate(habit, tomorrow));
+        case 'noFixedFrequency':
+            return activeHabits.filter(habit => habit.frequency?.type === 'none');
+        default:
+            return activeHabits;
+    }
+}
+
+export function getCompletedHabitsForTodayPending<T extends HabitLike>(
+    habits: T[],
+    today: string,
+    options?: Parameters<typeof isHabitCompletedOnDate>[2]
+): T[] {
+    return habits.filter(habit => isHabitCompletedOnDate(habit, today, options));
+}
+
+export function filterHabitsByGroup(habits: Habit[], selectedGroups: string[]): Habit[] {
+    if (selectedGroups.length === 0 || selectedGroups.includes('all')) return habits;
+    return habits.filter(habit => selectedGroups.includes(habit.groupId || 'none'));
+}
+
+export function searchHabits(habits: Habit[], query: string, getGroupName: (id?: string) => string): Habit[] {
+    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (terms.length === 0) return habits;
+    return habits.filter(habit => {
+        const text = [habit.title, habit.note, habit.url, getGroupName(habit.groupId), habit.groupId].join(' ').toLowerCase();
+        return terms.every(term => text.includes(term));
+    });
+}
+
+export function groupHabitsInOrder(habits: Habit[], orderedGroupIds: string[]): Map<string, Habit[]> {
+    const groups = new Map<string, Habit[]>([...orderedGroupIds, 'none'].map(id => [id, []]));
+    for (const habit of habits) {
+        const groupId = habit.groupId || 'none';
+        if (!groups.has(groupId)) groups.set(groupId, []);
+        groups.get(groupId)!.push(habit);
+    }
+    for (const [id, members] of groups) {
+        if (members.length === 0) groups.delete(id);
+    }
+    return groups;
+}
+
+export function sortHabitsInGroup(habits: Habit[]): Habit[] {
+    return [...habits].sort((a, b) => {
+        const aSort = typeof a.sort === 'number' ? a.sort : 0;
+        const bSort = typeof b.sort === 'number' ? b.sort : 0;
+        return aSort - bSort || (a.title || '').localeCompare(b.title || '', 'zh-CN', { sensitivity: 'base' });
+    });
 }
 
 export interface HabitDayVisualState {

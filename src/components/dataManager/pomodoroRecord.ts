@@ -202,12 +202,14 @@ export class PomodoroRecordManager {
         return this.serialize(() => this.updateSessionNoteImpl(...args));
     }
 
-    async updateSessionTask(sessionId: string, eventId: string, eventTitle: string): Promise<boolean> {
+    async updateActiveSessionTarget(sessionId: string, eventId: string, eventTitle: string): Promise<boolean> {
         return this.serialize(async () => {
             await this.initialize();
             await this.loadSessionDate(sessionId);
             const location = this.findSessionLocation(sessionId);
-            return location ? this.updateSessionImpl({ ...location.session, eventId, eventTitle }) : false;
+            const session = location?.session;
+            if (session?.type !== 'work' || !session.inProgress) return false;
+            return this.updateSessionImpl({ ...session, eventId, eventTitle });
         });
     }
 

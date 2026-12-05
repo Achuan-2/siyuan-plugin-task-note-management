@@ -36,11 +36,28 @@ import {
     getHabitStreakDays,
     formatHabitReminderTimeDisplay,
     getHabitReminderTimesForDate,
-    getTodayHabitBuckets,
+    DEFAULT_HABIT_FILTER,
+    HABIT_FILTER_OPTIONS,
+    TODAY_COMPLETED_HABIT_GROUP_ID,
+    filterHabits,
+    filterHabitsByGroup,
+    getCompletedHabitsForTodayPending,
+    groupHabitsInOrder,
+    type HabitFilter,
     isHabitActiveOnDate,
     isHabitCompletedOnDate as isHabitCompletedOnDateUtil,
+    isHabitEndedOnDate,
+    searchHabits,
+    sortHabitsInGroup,
     shouldCheckInOnDate
 } from "../../utils/habitUtils";
+import {
+    HABIT_GROUP_COLLAPSE_STORAGE_KEY,
+    createHabitGroupFilterButton,
+    loadHabitGroupCollapseStates,
+    openHabitGroupFilterDialog,
+    updateHabitGroupFilterButtonText,
+} from "../dialog/HabitGroupFilterDialog";
 import { syncHabitMemoBlock, type HabitMemoCheckInEntry, type HabitMemoEmojiConfig } from "../dataManager/habitMemoBlockSync";
 import { getRepeatInstanceCompletedTime } from "../dataManager/repeatUtils";
 
@@ -59,7 +76,7 @@ export class HabitPanel {
     private filterSelect: HTMLSelectElement;
     private groupFilterButton: HTMLButtonElement;
     private searchInput: HTMLInputElement;
-    private currentTab: string = 'today';
+    private currentTab: HabitFilter = DEFAULT_HABIT_FILTER;
     private selectedGroups: string[] = [];
     private currentSearchQuery: string = '';
     private showCompletedHabitsInTodayPending: boolean = true;
@@ -202,19 +219,12 @@ export class HabitPanel {
     }
 
     private async loadCollapseStates() {
-        try {
-            const states = localStorage.getItem('habit-panel-collapse-states');
-            if (states) {
-                this.collapsedGroups = new Set(JSON.parse(states));
-            }
-        } catch (error) {
-            console.warn("Failed to load collapsed state:", error);
-        }
+        this.collapsedGroups = loadHabitGroupCollapseStates();
     }
 
     private saveCollapseStates() {
         try {
-            localStorage.setItem('habit-panel-collapse-states',
+            localStorage.setItem(HABIT_GROUP_COLLAPSE_STORAGE_KEY,
                 JSON.stringify(Array.from(this.collapsedGroups)));
         } catch (error) {
             console.warn("Failed to save collapsed state:", error);
@@ -371,37 +381,18 @@ export class HabitPanel {
         this.filterSelect = document.createElement('select');
         this.filterSelect.className = 'b3-select';
         this.filterSelect.style.cssText = 'flex: 1; min-width: 0;';
-        this.filterSelect.innerHTML = `
-            <option value="today" selected>${i18n("filterTodayPending")}</option>
-            <option value="todayCompleted">${i18n("filterTodayCompleted")}</option>
-            <option value="yesterdayCompleted">${i18n("filterYesterdayCompleted")}</option>
-            <option value="tomorrow">${i18n("filterTomorrow")}</option>
-            <option value="noFixedFrequency">${i18n("filterNoFixedFrequencyHabits")}</option>
-            <option value="all">${i18n("filterAll")}</option>
-            <option value="ended">${i18n("filterEnded") || "已结束"}</option>
-            <option value="abandoned">${i18n("filterAbandoned") || "已放弃"}</option>
-        `;
+        this.filterSelect.innerHTML = HABIT_FILTER_OPTIONS.map(([value, label]) =>
+            `<option value="${value}">${i18n(label)}</option>`
+        ).join('');
+        this.filterSelect.value = this.currentTab;
         this.filterSelect.addEventListener('change', () => {
-            this.currentTab = this.filterSelect.value;
+            this.currentTab = this.filterSelect.value as HabitFilter;
             this.loadHabits();
         });
         controls.appendChild(this.filterSelect);
 
         // 分组筛选按钮
-        this.groupFilterButton = document.createElement('button');
-        this.groupFilterButton.className = 'b3-button b3-button--outline';
-        this.groupFilterButton.style.cssText = `
-            display: inline-block;
-            max-width: 200px;
-            box-sizing: border-box;
-            padding: 0 8px;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-            vertical-align: middle;
-            text-align: left;
-        `;
-        this.groupFilterButton.textContent = i18n("groupFilter");
+        this.groupFilterButton = createHabitGroupFilterButton();
         this.groupFilterButton.addEventListener('click', () => this.showGroupSelectDialog());
         controls.appendChild(this.groupFilterButton);
 
@@ -451,17 +442,7 @@ export class HabitPanel {
 
     private updateGroupFilterButtonText() {
         if (!this.groupFilterButton) return;
-
-        if (this.selectedGroups.length === 0 || this.selectedGroups.includes('all')) {
-            this.groupFilterButton.textContent = i18n("groupFilter");
-        } else {
-            const names = this.selectedGroups.map(id => {
-                if (id === 'none') return i18n("noneGroupName");
-                const group = this.groupManager.getGroupById(id);
-                return group ? group.name : id;
-            });
-            this.groupFilterButton.textContent = names.join(', ');
-        }
+        updateHabitGroupFilterButtonText(this.groupFilterButton, this.selectedGroups, this.groupManager.getAllGroups());
     }
 
     // 显示更多菜单（包含插件设置）
@@ -895,54 +876,19 @@ export class HabitPanel {
 
 
     private isHabitEnded(habit: Habit): boolean {
-        if (habit.abandoned) return false;
-        if (!habit.endDate) return false;
-        const today = getLogicalDateString();
-        return habit.endDate < today;
+        return isHabitEndedOnDate(habit, getLogicalDateString());
     }
 
     private applyFilter(habits: Habit[]): Habit[] {
-        const today = getLogicalDateString();
-        const tomorrow = getRelativeDateString(1);
-        const yesterday = getRelativeDateString(-1);
-
-        // 已放弃习惯的筛选：单独处理
-        if (this.currentTab === 'abandoned') {
-            return habits.filter(h => h.abandoned);
-        }
-
-        // 已结束习惯的筛选：单独处理
-        if (this.currentTab === 'ended') {
-            return habits.filter(h => this.isHabitEnded(h));
-        }
-
-        // 排除已放弃和已结束的习惯
-        const activeHabits = habits.filter(h => !h.abandoned && !this.isHabitEnded(h));
-        const todayBuckets = getTodayHabitBuckets(activeHabits, today, {
+        const now = new Date();
+        return filterHabits(habits, this.currentTab, {
+            today: getLogicalDateString(now),
+            tomorrow: getRelativeDateString(1, now),
+            yesterday: getRelativeDateString(-1, now)
+        }, {
             getPomodoroFocusMinutes: (habitId, date) => this.getHabitFocusMinutesByDate(habitId, date),
             includeNoFixedFrequency: this.plugin?.settings?.habitPanelShowNoFixedFrequencyInTodayPending === true,
         });
-
-        switch (this.currentTab) {
-            case 'today':
-                return todayBuckets.pendingHabits as Habit[];
-            case 'tomorrow':
-                return activeHabits.filter(h => this.shouldShowOnDate(h, tomorrow));
-            case 'todayCompleted':
-                return todayBuckets.completedHabits as Habit[];
-            case 'yesterdayCompleted':
-                return activeHabits.filter(h => this.isCompletedOnDate(h, yesterday));
-            case 'noFixedFrequency':
-                return activeHabits.filter(h => h.frequency.type === 'none');
-            case 'all':
-            default:
-                return activeHabits;
-        }
-    }
-
-    private shouldShowOnDate(habit: Habit, date: string): boolean {
-        if (!isHabitActiveOnDate(habit, date)) return false;
-        return shouldCheckInOnDate(habit, date);
     }
 
     private isCompletedOnDate(habit: Habit, date: string): boolean {
@@ -996,40 +942,12 @@ export class HabitPanel {
     }
 
     private applyGroupFilter(habits: Habit[]): Habit[] {
-        if (this.selectedGroups.length === 0 || this.selectedGroups.includes('all')) {
-            return habits;
-        }
-
-        return habits.filter(habit => {
-            const groupId = habit.groupId || 'none';
-            return this.selectedGroups.includes(groupId);
-        });
+        return filterHabitsByGroup(habits, this.selectedGroups);
     }
 
     private applySearchFilter(habits: Habit[]): Habit[] {
-        if (!this.currentSearchQuery) {
-            return habits;
-        }
-
-        const searchTerms = this.currentSearchQuery
-            .toLowerCase()
-            .split(/\s+/)
-            .filter(Boolean);
-
-        return habits.filter(habit => {
-            const groupName = habit.groupId
-                ? this.groupManager.getGroupById(habit.groupId)?.name || ''
-                : i18n("noneGroupName");
-            const searchableText = [
-                habit.title || '',
-                habit.note || '',
-                habit.url || '',
-                groupName,
-                habit.groupId || ''
-            ].join(' ').toLowerCase();
-
-            return searchTerms.every(term => searchableText.includes(term));
-        });
+        return searchHabits(habits, this.currentSearchQuery,
+            id => id ? this.groupManager.getGroupById(id)?.name || '' : i18n('noneGroupName'));
     }
 
     private renderHabits(habits: Habit[]) {
@@ -1048,45 +966,13 @@ export class HabitPanel {
             // 否则（today 且主区无待打卡习惯）继续渲染已打卡区
         }
 
-        // 按分组分类
-        const groupedHabits = new Map<string, Habit[]>();
-        habits.forEach(habit => {
-            const groupId = habit.groupId || 'none';
-            if (!groupedHabits.has(groupId)) {
-                groupedHabits.set(groupId, []);
-            }
-            groupedHabits.get(groupId)!.push(habit);
-        });
-
         // 记录主区已渲染的习惯ID，防止已打卡区重复渲染
         const renderedIds = new Set<string>();
-
-        // 渲染每个分组
-        const sortedGroups = this.groupManager.getAllGroups();
-
-        // 先渲染有分组的习惯，按顺序
-        sortedGroups.forEach(group => {
-            if (groupedHabits.has(group.id)) {
-                const groupHabits = groupedHabits.get(group.id)!;
-                groupHabits.forEach(h => renderedIds.add(h.id));
-                this.renderGroup(group.id, groupHabits);
-                groupedHabits.delete(group.id);
-            }
-        });
-
-        // 最后渲染无分组的习惯 (groupId === 'none')
-        if (groupedHabits.has('none')) {
-            const groupHabits = groupedHabits.get('none')!;
+        const groupIds = this.groupManager.getAllGroups().map(group => group.id);
+        for (const [groupId, groupHabits] of groupHabitsInOrder(habits, groupIds)) {
             groupHabits.forEach(h => renderedIds.add(h.id));
-            this.renderGroup('none', groupHabits);
-            groupedHabits.delete('none');
+            this.renderGroup(groupId, groupHabits);
         }
-
-        // 如果还有其他未渲染的分组（理论上不应该有，除非有脏数据），也渲染出来
-        groupedHabits.forEach((groupHabits) => {
-            groupHabits.forEach(h => renderedIds.add(h.id));
-            this.renderGroup((groupHabits[0]?.groupId || 'none'), groupHabits);
-        });
 
         // 如果是今日待打卡，在下方显示已打卡习惯（排除已在主区渲染的习惯）
         if (this.currentTab === 'today' && this.showCompletedHabitsInTodayPending) {
@@ -1204,7 +1090,7 @@ export class HabitPanel {
         }
 
         // 对分组内的习惯进行排序
-        const sortedHabits = this.sortHabitsInGroup(habits);
+        const sortedHabits = sortHabitsInGroup(habits);
         const viewDate = this.getCurrentViewDate();
         sortedHabits.forEach(habit => {
             const habitCard = this.createHabitCard(habit, viewDate);
@@ -1268,15 +1154,6 @@ export class HabitPanel {
 
         groupContainer.appendChild(groupContent);
         this.habitsContainer.appendChild(groupContainer);
-    }
-
-    private sortHabitsInGroup(habits: Habit[]): Habit[] {
-        return [...habits].sort((a, b) => {
-            const sa = typeof (a as any).sort === 'number' ? (a as any).sort : 0;
-            const sb = typeof (b as any).sort === 'number' ? (b as any).sort : 0;
-            if (sa !== sb) return sa - sb;
-            return (a.title || '').localeCompare(b.title || '', 'zh-CN', { sensitivity: 'base' });
-        });
     }
 
     private createHabitCard(habit: Habit, date?: string): HTMLElement {
@@ -2032,12 +1909,14 @@ export class HabitPanel {
 
 
     private async renderCompletedHabitsSection(excludeIds?: Set<string>) {
-        const completedGroupId = '__today_completed__';
+        const completedGroupId = TODAY_COMPLETED_HABIT_GROUP_ID;
         const today = getLogicalDateString();
         const habitData = await this.plugin.loadHabitData();
         const habits: Habit[] = Object.values(habitData || {});
 
-        let completedHabits = habits.filter(h => this.isCompletedOnDate(h, today));
+        let completedHabits = getCompletedHabitsForTodayPending(habits, today, {
+            getPomodoroFocusMinutes: (habitId, date) => this.getHabitFocusMinutesByDate(habitId, date)
+        });
         completedHabits = this.applyGroupFilter(completedHabits);
         completedHabits = this.applySearchFilter(completedHabits);
 
@@ -2080,7 +1959,7 @@ export class HabitPanel {
             groupContent.style.display = 'none';
         }
 
-        const sortedCompleted = this.sortHabitsInGroup(completedHabits);
+        const sortedCompleted = sortHabitsInGroup(completedHabits);
         // 已打卡区域始终显示今日数据
         sortedCompleted.forEach(habit => {
             const habitCard = this.createHabitCard(habit, today);
@@ -2987,82 +2866,13 @@ export class HabitPanel {
     }
 
     private showGroupSelectDialog() {
-        const dialog = new Dialog({
-            title: i18n("selectGroup"),
-            content: '<div id="groupSelectContainer"></div>',
-            width: "400px",
-            height: "500px"
-        });
-
-        const container = dialog.element.querySelector('#groupSelectContainer') as HTMLElement;
-        if (!container) return;
-
-        container.style.cssText = 'padding: 16px;';
-
-        // 全部分组选项
-        const allOption = this.createGroupCheckbox('all', i18n("allGroups"), this.selectedGroups.includes('all'));
-        container.appendChild(allOption);
-
-        // 无分组选项
-        const noneOption = this.createGroupCheckbox('none', i18n("noneGroupName"), this.selectedGroups.includes('none'));
-        container.appendChild(noneOption);
-
-        // 其他分组
-        const groups = this.groupManager.getAllGroups();
-        groups.forEach(group => {
-            const option = this.createGroupCheckbox(group.id, group.name, this.selectedGroups.includes(group.id));
-            container.appendChild(option);
-        });
-
-        // 确认按钮
-        const confirmBtn = document.createElement('button');
-        confirmBtn.className = 'b3-button b3-button--primary';
-        confirmBtn.textContent = i18n("save");
-        confirmBtn.style.cssText = 'margin-top: 16px; width: 100%;';
-        confirmBtn.addEventListener('click', () => {
+        openHabitGroupFilterDialog(this.groupManager.getAllGroups(), this.selectedGroups, groupIds => {
+            if (this.disposed) return;
+            this.selectedGroups = groupIds;
             this.updateGroupFilterButtonText();
             this.savePanelSettings({ habitPanelSelectedGroups: this.selectedGroups });
             this.loadHabits();
-            dialog.destroy();
         });
-        container.appendChild(confirmBtn);
-    }
-
-    private createGroupCheckbox(id: string, name: string, checked: boolean): HTMLElement {
-        const label = document.createElement('label');
-        label.style.cssText = 'display: flex; align-items: center; padding: 8px; cursor: pointer;';
-
-        const checkbox = document.createElement('input');
-        checkbox.type = 'checkbox';
-        checkbox.checked = checked;
-        checkbox.style.cssText = 'margin-right: 8px;';
-
-        checkbox.addEventListener('change', () => {
-            if (id === 'all') {
-                if (checkbox.checked) {
-                    this.selectedGroups = ['all'];
-                } else {
-                    this.selectedGroups = [];
-                }
-            } else {
-                if (checkbox.checked) {
-                    this.selectedGroups = this.selectedGroups.filter(g => g !== 'all');
-                    if (!this.selectedGroups.includes(id)) {
-                        this.selectedGroups.push(id);
-                    }
-                } else {
-                    this.selectedGroups = this.selectedGroups.filter(g => g !== id);
-                }
-            }
-        });
-
-        const text = document.createElement('span');
-        text.textContent = name;
-
-        label.appendChild(checkbox);
-        label.appendChild(text);
-
-        return label;
     }
 
     private showEditCheckInEmojis(habit: Habit) {

@@ -112,6 +112,7 @@ function fixture({ isCountUp = false, isWorkPhase = true, minimized = false, fai
         recordManager: { getTodayFocusTime: () => 0, getWeekFocusTime: () => 0, formatTime: () => '0m' },
         updateDisplay: () => { displayUpdates++; },
         updateBrowserWindowDisplay: () => {},
+        openTaskEditDialog: async selectTarget => { actions.push(['openTaskEditDialog', selectTarget]); },
         preloadBrowserWindowBackgroundAudio: async () => {},
         preloadAudioBuffer: async () => {},
         initRandomRestSounds: async () => { actions.push('initRandomRestSounds'); },
@@ -172,22 +173,31 @@ test('迷你模式将状态放在首层，低频操作放在更多子菜单', ()
     assert.deepEqual(mini.items.slice(0, 3).map(item => item.icon.name), ['work', 'shortBreak', 'longBreak']);
     assert.equal(mini.items[3].label, 'switchToCountUp');
     assert.equal(mini.items[4].label, 'more');
-    assert.equal(mini.items[4].submenu.length, 5);
+    assert.equal(mini.items[4].submenu.length, 6);
     for (const item of mini.items[4].submenu) assert.equal(typeof item.click, 'function');
     assert.equal(mini.options.window, view.owner);
 });
 
-test('更多按钮包含修改时长、随机微休息开关、设置、全屏和音量操作', () => {
+test('更多按钮包含原有操作和切换专注目标', () => {
     const view = fixture();
     const menu = view.open('more');
-    assert.equal(menu.items.length, 5);
-    assert.deepEqual(menu.items.map(item => item.icon.name), ['pencil', 'randomRest', 'settings', 'fullscreen', 'volume']);
+    assert.equal(menu.items.length, 6);
+    assert.deepEqual(menu.items.map(item => item.icon.name), ['pencil', 'randomRest', 'settings', 'fullscreen', 'volume', 'timer']);
     assert.ok(menu.items.every(item => item.icon.color === '#333333'));
-    assert.deepEqual(menu.items.map(item => item.label), ['pomodoroEditDuration', 'enableRandomRest', 'pomodoroSettings', 'fullscreenMode', 'backgroundVolume']);
+    assert.deepEqual(menu.items.map(item => item.label), ['pomodoroEditDuration', 'enableRandomRest', 'pomodoroSettings', 'fullscreenMode', 'backgroundVolume', 'pomodoroSwitchFocusTarget']);
     assert.equal(menu.items[3].accelerator, 'F11');
     menu.items[0].click();
     menu.items[2].click();
     assert.deepEqual(view.actions, ['editTime', ['openSetting', 'pomodoroSettings']]);
+});
+
+test('独立窗口和迷你窗可从更多打开专注目标选择框', () => {
+    for (const isMiniMode of [false, true]) {
+        const view = fixture({ isMiniMode });
+        const items = isMiniMode ? view.open().items[4].submenu : view.open('more').items;
+        items.find(item => item.label === 'pomodoroSwitchFocusTarget').click();
+        assert.deepEqual(view.actions, [['openTaskEditDialog', true]]);
+    }
 });
 
 test('普通和迷你菜单从更多打开原有音量面板', () => {

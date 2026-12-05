@@ -1,6 +1,141 @@
 /* 番茄钟计时器样式 */
+.pomodoro-habit-picker__groups {
+    display: grid;
+    gap: 8px;
+
+    .pomodoro-habit-picker__group {
+        min-width: 0;
+    }
+
+    .pomodoro-habit-picker__group + .pomodoro-habit-picker__group {
+        border-top: 1px solid var(--b3-border-color);
+        padding-top: 6px;
+    }
+
+    .pomodoro-habit-picker__group-heading {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        min-height: 32px;
+        padding: 5px 6px;
+        border-radius: 4px;
+        background: transparent;
+        color: var(--b3-theme-on-surface);
+        font-weight: 600;
+        text-align: start;
+        white-space: normal;
+
+        &:hover { background: var(--b3-theme-surface-hover); }
+        &[aria-expanded='false'] .pomodoro-habit-picker__group-arrow { transform: rotate(-90deg); }
+    }
+
+    .pomodoro-habit-picker__group-title,
+    .pomodoro-habit-picker__habit-title {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .pomodoro-habit-picker__group-count,
+    .pomodoro-habit-picker__group-arrow {
+        flex-shrink: 0;
+        color: var(--b3-theme-on-surface-light);
+    }
+
+    .pomodoro-habit-picker__group-count {
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .pomodoro-habit-picker__group-arrow {
+        width: 12px;
+        height: 12px;
+        fill: currentColor;
+        transition: transform 0.15s ease;
+    }
+
+    .pomodoro-habit-picker__group-content {
+        padding-block: 0 2px;
+        padding-inline-start: 10px;
+    }
+
+    .pomodoro-habit-picker__habit {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        min-height: 30px;
+        padding: 4px 5px;
+        border-radius: 5px;
+        text-align: start;
+        white-space: normal;
+    }
+
+    .pomodoro-habit-picker__habit-icon {
+        flex: 0 0 20px;
+        text-align: center;
+    }
+
+    .pomodoro-habit-picker__group-heading:focus-visible,
+    .pomodoro-habit-picker__habit:focus-visible {
+        outline: 2px solid var(--b3-theme-primary);
+        outline-offset: -2px;
+    }
+}
+
 .pomodoro-timer-window {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+
+    .pomodoro-focus-target {
+        position: relative;
+        display: flex;
+        align-items: center;
+        min-width: 0;
+        max-width: 100%;
+        margin-bottom: 5px;
+        pointer-events: auto;
+
+        .pomodoro-event-title { min-width: 0; }
+
+        .pomodoro-clear-target {
+            position: absolute;
+            top: 50%;
+            inset-inline-end: 2px;
+            transform: translateY(-50%);
+            z-index: 1;
+            display: grid;
+            place-items: center;
+            box-sizing: border-box;
+            width: 18px;
+            height: 18px;
+            padding: 0;
+            border: 0;
+            border-radius: 50%;
+            color: var(--b3-theme-on-surface);
+            background: var(--b3-theme-surface);
+            font: 13px/1 sans-serif;
+            cursor: pointer;
+            opacity: 0;
+            pointer-events: none;
+
+            &[hidden] { display: none; }
+            &:hover { background: var(--b3-theme-surface-hover); }
+        }
+
+        &:hover .pomodoro-clear-target,
+        .pomodoro-clear-target:focus-visible {
+            opacity: 1;
+            pointer-events: auto;
+        }
+
+        @media (hover: none) {
+            .pomodoro-clear-target {
+                opacity: 0.75;
+                pointer-events: auto;
+            }
+        }
+    }
 
     .pomodoro-header {
         .pomodoro-title {
@@ -618,9 +753,9 @@
         }
 
         // 全屏模式下的事件标题
+        .pomodoro-focus-target { margin-bottom: 5vh !important; }
         .pomodoro-event-title {
             font-size: 5vh !important;
-            margin-bottom: 5vh !important;
             padding: 2vh 4vw !important;
             background: var(--b3-theme-surface) !important;
             border: 2px solid var(--b3-table-border-color) !important;
@@ -782,9 +917,9 @@
                 transform: none !important;
             }
 
+            .pomodoro-focus-target { margin-bottom: 20px !important; }
             .pomodoro-event-title {
                 font-size: 24px !important;
-                margin-bottom: 20px !important;
                 padding: 10px 20px !important;
                 max-width: 90% !important;
                 text-align: center !important;

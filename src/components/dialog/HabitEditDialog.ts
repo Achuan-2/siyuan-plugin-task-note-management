@@ -28,7 +28,7 @@ export class HabitEditDialog {
         }
     }
 
-    async show() {
+    async show(onSwitchFocusTarget?: (onSelected: () => void) => Promise<void>) {
         const isNew = !this.habit;
         const title = isNew ? i18n("newHabitTitle") : i18n("editHabitTitle");
 
@@ -58,10 +58,11 @@ export class HabitEditDialog {
         }
 
         // delegate the rendering of the form inside the contentDiv and the action area
-        await this.renderForm(contentDiv, isNew, actionDiv);
+        await this.renderForm(contentDiv, isNew, actionDiv, onSwitchFocusTarget);
     }
 
-    private async renderForm(container: HTMLElement, isNew: boolean, actionContainer?: HTMLElement) {
+    private async renderForm(container: HTMLElement, isNew: boolean, actionContainer: HTMLElement,
+        onSwitchFocusTarget?: (onSelected: () => void) => Promise<void>) {
         // the container here is the content area
         container.style.cssText = 'padding: 20px; overflow-y: auto; height: calc(100% - 56px);';
         // 设置class
@@ -695,6 +696,16 @@ export class HabitEditDialog {
         leftButtons.style.cssText = 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0; flex: 1 1 260px;';
         leftButtons.appendChild(editCheckInBtn);
         leftButtons.appendChild(viewPomodorosBtn);
+        if (onSwitchFocusTarget) {
+            const switchTargetBtn = document.createElement('button');
+            switchTargetBtn.type = 'button';
+            switchTargetBtn.className = 'b3-button b3-button--outline';
+            switchTargetBtn.textContent = i18n('pomodoroSwitchFocusTarget');
+            switchTargetBtn.addEventListener('click', () => {
+                void onSwitchFocusTarget(() => this.dialog.destroy());
+            });
+            leftButtons.appendChild(switchTargetBtn);
+        }
 
         buttonGroup.appendChild(leftButtons);
         buttonGroup.appendChild(rightButtons);
