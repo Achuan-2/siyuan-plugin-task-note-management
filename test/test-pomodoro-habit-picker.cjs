@@ -161,6 +161,19 @@ test('按习惯面板口径筛选待打卡及已打卡，并与搜索组合', as
     await checkFilter('tomorrow', ['🌱 待打卡 Read']);
 });
 
+test('今日待打卡选择器遵循侧栏的无固定频率开关', async () => {
+    const view = fixture({
+        pending: { id: 'pending', title: '散步', frequency: { type: 'none' } },
+        done: { id: 'done', title: '已打卡', frequency: { type: 'none' }, checkIns: { '2026-11-29': { count: 1 } } },
+        ended: { id: 'ended', title: '已结束', frequency: { type: 'none' }, endDate: '2026-11-28' },
+    }, { habitPanelShowNoFixedFrequencyInTodayPending: true });
+    await flush();
+    assert.deepEqual(labels(view), ['🌱 散步', '🌱 已打卡']);
+    assert.deepEqual(groupLabels(view), ['noneGroupName', 'todayCheckedSection']);
+    await showFilter(view, 'tomorrow');
+    assert.deepEqual(labels(view), []);
+});
+
 test('明日、已结束和已放弃的筛选遵循侧栏规则，对应习惯可以专注', async () => {
     const view = fixture({
         future: { id: 'future', title: '明日开始', startDate: '2026-11-30' },

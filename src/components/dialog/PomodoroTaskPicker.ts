@@ -52,7 +52,11 @@ export async function mountPomodoroTaskPicker(container: HTMLElement, plugin: an
 export function mountPomodoroHabitPicker(container: HTMLElement, plugin: {
     loadHabitData(): Promise<Record<string, Habit>>;
     loadReminderData(): Promise<Record<string, any>>;
-    settings?: { habitPanelShowCompletedInTodayPending?: boolean; habitPanelSelectedGroups?: string[] };
+    settings?: {
+        habitPanelShowCompletedInTodayPending?: boolean;
+        habitPanelShowNoFixedFrequencyInTodayPending?: boolean;
+        habitPanelSelectedGroups?: string[];
+    };
 },
     onSelected: (habit: Habit) => Promise<void>): { destroy(): void } {
     const toolbar = document.createElement('div');
@@ -194,7 +198,9 @@ export function mountPomodoroHabitPicker(container: HTMLElement, plugin: {
             tomorrow: getRelativeDateString(1, now),
             yesterday: getRelativeDateString(-1, now),
         };
-        const options: Parameters<typeof filterHabits>[3] = {};
+        const options: Parameters<typeof filterHabits>[3] = {
+            includeNoFixedFrequency: plugin.settings?.habitPanelShowNoFixedFrequencyInTodayPending === true,
+        };
         const needsCompletion = statusFilter === 'today' || statusFilter === 'todayCompleted' || statusFilter === 'yesterdayCompleted';
 
         if (needsCompletion && habits.some(hasHabitPomodoroGoal)) {

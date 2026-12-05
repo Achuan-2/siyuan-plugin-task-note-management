@@ -432,25 +432,30 @@ export function getTodayHabitBuckets<T extends HabitLike>(
     today: string,
     options?: {
         getPomodoroFocusMinutes?: (habitId: string, logicalDate: string) => number;
+        includeNoFixedFrequency?: boolean;
     }
 ): {
     dueHabits: T[];
     pendingHabits: T[];
     completedHabits: T[];
 } {
-    const dueHabits = habits.filter((habit) => {
-        if (habit?.abandoned === true) return false;
-        if (!isHabitActiveOnDate(habit, today)) return false;
-        return shouldCheckInOnDate(habit, today);
-    });
+    const dueHabits: T[] = [];
+    const pendingHabits: T[] = [];
+    const completedHabits: T[] = [];
 
-    const pendingHabits = dueHabits.filter((habit) => !isHabitCompletedOnDate(habit, today, options));
-    // 无固定频率没有待办要求，但当天完成的打卡仍进入已打卡列表。
-    const completedHabits = habits.filter((habit) =>
-        habit?.abandoned !== true && isHabitActiveOnDate(habit, today) &&
-        (habit.frequency?.type === "none" || shouldCheckInOnDate(habit, today)) &&
-        isHabitCompletedOnDate(habit, today, options)
-    );
+    for (const habit of habits) {
+        if (habit?.abandoned === true || !isHabitActiveOnDate(habit, today)) continue;
+
+        const isScheduled = shouldCheckInOnDate(habit, today);
+        if (!isScheduled && habit.frequency?.type !== "none") continue;
+        if (isScheduled) dueHabits.push(habit);
+
+        if (isHabitCompletedOnDate(habit, today, options)) {
+            completedHabits.push(habit);
+        } else if (isScheduled || options?.includeNoFixedFrequency) {
+            pendingHabits.push(habit);
+        }
+    }
 
     return { dueHabits, pendingHabits, completedHabits };
 }
@@ -463,7 +468,7 @@ export function filterHabits<T extends HabitLike>(
     habits: T[],
     filter: HabitFilter,
     dates: { today: string; tomorrow: string; yesterday: string },
-    options?: Parameters<typeof isHabitCompletedOnDate>[2]
+    options?: Parameters<typeof getTodayHabitBuckets>[2]
 ): T[] {
     const { today, tomorrow, yesterday } = dates;
     if (filter === 'abandoned') return habits.filter(habit => habit.abandoned);

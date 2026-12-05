@@ -6431,21 +6431,20 @@ export class PomodoroTimer {
 
     private async recordInterruptedWorkSession(
         minutes: number,
-        eventId: string,
-        eventTitle: string,
+        focusTarget: any,
         originalDuration: number
     ): Promise<PomodoroSession | null> {
         const recordedMinutes = Math.max(1, Math.round(Number(minutes) || 0));
         try {
             const interruptedSession = await this.finishActiveWorkSession(
                 recordedMinutes,
-                eventId,
-                eventTitle,
+                focusTarget.id,
+                focusTarget.title || i18n('pomodoroFocusTitle'),
                 originalDuration,
                 this.isCountUp,
                 this.isCountUp
             );
-            await this.updateReminderPomodoroCount(recordedMinutes, { notify: false });
+            await this.updateReminderPomodoroCount(recordedMinutes, { notify: false, focusTarget });
             this.updateStatsDisplay();
             window.dispatchEvent(new CustomEvent('reminderUpdated'));
             showMessage(i18n('pomodoroRecorded') || '已记录此次专注', 2000);
@@ -6465,8 +6464,8 @@ export class PomodoroTimer {
             const elapsedSeconds = this.isCountUp ? this.timeElapsed : (this.totalTime - this.timeLeft);
             if (elapsedSeconds > 0) {
                 const minutes = Math.floor(elapsedSeconds / 60);
-                const eventId = this.reminder.id;
-                const eventTitle = this.reminder.title || i18n("pomodoroFocusTitle");
+                const focusTarget = this.reminder;
+                const originalDuration = this.currentPhaseOriginalDuration;
 
                 // 检查是否是 BrowserWindow 模式
                 const isBrowserWindow = !this.isTabMode && this.container && typeof (this.container as any).webContents !== 'undefined';
@@ -6477,7 +6476,7 @@ export class PomodoroTimer {
                         i18n('pomodoroStopConfirmTitle') || '中断番茄钟',
                         String(i18n('pomodoroStopConfirmContent', { minutes: minutes.toString() }) || `检测到你已专注 ${minutes} 分钟，是否将此次专注记录为番茄？`),
                         async () => {
-                            await this.recordInterruptedWorkSession(minutes, eventId, eventTitle, this.currentPhaseOriginalDuration);
+                            await this.recordInterruptedWorkSession(minutes, focusTarget, originalDuration);
                         },
                         async () => {
                             if (this.activeWorkSessionId) {
@@ -6493,7 +6492,7 @@ export class PomodoroTimer {
                         i18n('pomodoroStopConfirmTitle') || '中断番茄钟',
                         String(i18n('pomodoroStopConfirmContent', { minutes: minutes.toString() }) || `检测到你已专注 ${minutes} 分钟，是否将此次专注记录为番茄？`),
                         async () => {
-                            await this.recordInterruptedWorkSession(minutes, eventId, eventTitle, this.currentPhaseOriginalDuration);
+                            await this.recordInterruptedWorkSession(minutes, focusTarget, originalDuration);
                         },
                         async () => {
                             if (this.activeWorkSessionId) {
@@ -6753,14 +6752,13 @@ export class PomodoroTimer {
 
 
     // 完成番茄阶段（正计时模式）
-    private triggerHabitAutoCheckInAfterPomodoro() {
+    private triggerHabitAutoCheckInAfterPomodoro(focusTarget = this.reminder) {
         try {
-            if (!this.reminder || !this.reminder.id) return;
-            if (!this.reminder.autoCheckInAfterPomodoro) return;
+            if (!focusTarget?.id || !focusTarget.autoCheckInAfterPomodoro) return;
             window.dispatchEvent(new CustomEvent('habitPomodoroCompleted', {
                 detail: {
-                    habitId: this.reminder.id,
-                    autoCheckInEmoji: this.reminder.autoCheckInEmoji
+                    habitId: focusTarget.id,
+                    autoCheckInEmoji: focusTarget.autoCheckInEmoji
                 }
             }));
         } catch (error) {
@@ -6778,6 +6776,7 @@ export class PomodoroTimer {
             return;
         }
         this.isCompletingPhase = true;
+        const focusTarget = this.reminder;
         try {
             // 正计时模式下不停止计时器，只记录番茄数量
             if (!this.isCountUp) {
@@ -6800,7 +6799,7 @@ export class PomodoroTimer {
 
                 // 显示系统弹窗通知
                 if (this.systemNotificationEnabled) {
-                    const eventTitle = this.reminder.title || (i18n('pomodoroFocusDefault') || '番茄专注');
+                    const eventTitle = focusTarget.title || (i18n('pomodoroFocusDefault') || '番茄专注');
                     this.showSystemNotification(
                         `🍅 ${i18n('pomodoroWorkEnd') || '工作番茄完成！'}`,
                         `「${eventTitle}」${i18n('pomodoroWorkEndDesc') || '的工作时间已结束，是时候休息一下了！'}`
@@ -6827,8 +6826,8 @@ export class PomodoroTimer {
                 // 清理 pending 设置
                 this.pendingSettings = null;
                 // 倒计时模式：记录完成的工作番茄（每个实例独立记录）
-                const eventId = this.reminder.id;
-                const eventTitle = this.reminder.title || i18n("pomodoroFocusTitle");
+                const eventId = focusTarget.id;
+                const eventTitle = focusTarget.title || i18n("pomodoroFocusTitle");
 
                 // 计算实际完成的时间（分钟）
                 const actualDuration = Math.round(this.totalTime / 60);
@@ -6853,8 +6852,8 @@ export class PomodoroTimer {
             const completedFocusMinutes = this.isCountUp
                 ? Math.max(1, Math.round(Number(this.currentPhaseOriginalDuration || this.settings?.workDuration || 25)))
                 : Math.max(1, Math.round(this.totalTime / 60));
-            void this.updateReminderPomodoroCount(completedFocusMinutes);
-            this.triggerHabitAutoCheckInAfterPomodoro();
+            void this.updateReminderPomodoroCount(completedFocusMinutes, { focusTarget });
+            this.triggerHabitAutoCheckInAfterPomodoro(focusTarget);
 
             // 正计时模式下静默更新显示，不记录时间（时间在手动停止时统一记录）
             if (this.isCountUp) {
@@ -7403,14 +7402,14 @@ export class PomodoroTimer {
 
     private async updateReminderPomodoroCount(
         focusMinutes?: number,
-        options?: { notify?: boolean }
+        options?: { notify?: boolean; focusTarget?: any }
     ) {
         const addedMinutes = Math.max(
             1,
             Math.round(Number(focusMinutes || this.currentPhaseOriginalDuration || this.settings?.workDuration || 25))
         );
         const notify = options?.notify !== false;
-        const reminder = this.reminder;
+        const reminder = options?.focusTarget ?? this.reminder;
         const shouldUpdateReminderData = !reminder?.isBlockPomodoro;
 
         const reminderDataTask = async (): Promise<boolean> => {
@@ -8113,15 +8112,14 @@ export class PomodoroTimer {
             const elapsedSeconds = this.isCountUp ? this.timeElapsed : (this.totalTime - this.timeLeft);
             if (elapsedSeconds > 0) {
                 const minutes = Math.floor(elapsedSeconds / 60);
-                const eventId = this.reminder.id;
-                const eventTitle = this.reminder.title || i18n("pomodoroFocusTitle");
+                const focusTarget = this.reminder;
                 const originalDuration = this.currentPhaseOriginalDuration;
 
                 // 检查是否是 BrowserWindow 模式
                 const isBrowserWindow = !this.isTabMode && this.container && typeof (this.container as any).webContents !== 'undefined';
 
                 const saveRecord = async () => {
-                    await this.recordInterruptedWorkSession(minutes, eventId, eventTitle, originalDuration);
+                    await this.recordInterruptedWorkSession(minutes, focusTarget, originalDuration);
                 };
 
                 if (isBrowserWindow) {
@@ -8616,6 +8614,12 @@ export class PomodoroTimer {
                                     await this.plugin.updateMobileNotification(updatedHabit, oldHabit, 7);
                                 }
 
+                                // 编辑窗口仍可保存习惯，但切换后的计时目标由选择器决定。
+                                if (this.reminder.id !== updatedHabit.id) {
+                                    window.dispatchEvent(new CustomEvent('habitUpdated'));
+                                    window.dispatchEvent(new CustomEvent('reminderUpdated', { detail: { source: 'habitPanel' } }));
+                                    return;
+                                }
                                 this.reminder = updatedHabit;
 
                                 // 更新 UI
@@ -8670,7 +8674,7 @@ export class PomodoroTimer {
                             }
                         }
 
-                        if (updated?.id) {
+                        if (updated?.id && (!editCurrentTask || this.reminder.id === currentReminder.id)) {
                             const nextReminder = editCurrentTask && currentReminder.isRepeatInstance
                                 ? Object.assign({}, currentReminder, updated, {
                                     id: currentReminder.id,

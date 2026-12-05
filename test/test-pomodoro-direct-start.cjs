@@ -45,7 +45,8 @@ function fixture({ isCountUp = false, inheritState, reminder = { id: 'task', tit
         },
         '../dialog/HabitEditDialog': {
             HabitEditDialog: class {
-                async show(switchTarget) { dialogs.push({ switchTarget }); }
+                constructor(_habit, onSaved) { this.onSaved = onSaved; }
+                async show(switchTarget) { dialogs.push({ switchTarget, saveHabit: this.onSaved }); }
             }
         }
     };
@@ -255,6 +256,47 @@ test('清除已绑定的习惯更新活动记录，回到番茄专注并继续�
     assert.equal(view.clearButton.hidden, true);
     await view.timer.clearFocusTarget();
     assert.equal(view.targetUpdates.length, 1);
+});
+
+test('清除目标后保存之前打开的习惯编辑框，不恢复旧目标', async () => {
+    const habit = { id: 'habit-reading', title: '阅读' };
+    const view = fixture({ reminder: habit });
+    let habitData = { [habit.id]: habit };
+    view.timer.plugin = {
+        loadHabitData: async () => habitData,
+        saveHabitData: async next => { habitData = next; },
+    };
+    await view.timer.openTaskEditDialog();
+    await view.timer.clearFocusTarget();
+    await view.dialogs[0].saveHabit({ ...habit, title: '读书' });
+    assert.equal(habitData[habit.id].title, '读书');
+    assert.equal(view.timer.reminder.id, 'pomodoro-standalone');
+    assert.equal(view.events.filter(event => event.type === 'habitUpdated').length, 1);
+});
+
+test('保存中断记录时清除目标，记录和块属性仍归同一个原目标', async () => {
+    const reminder = { id: 'task', title: '任务', blockId: 'task-block', isBlockPomodoro: true };
+    const view = fixture({ reminder });
+    view.timer.activeWorkSessionId = 'session-1';
+    const saveStarted = deferred();
+    const saveDone = deferred();
+    const blockUpdates = [];
+    view.manager.finishWorkSession = (...args) => {
+        saveStarted.resolve(args);
+        return saveDone.promise;
+    };
+    view.timer.updateBlockPomodoroAttrsByBlockId = async (...args) => { blockUpdates.push(args); };
+    view.timer.openPomodoroCompletionNotePopup = () => {};
+
+    const recording = view.timer.recordInterruptedWorkSession(2, reminder, 25);
+    const [sessionId, minutes, eventId] = await saveStarted.promise;
+    assert.deepEqual([sessionId, minutes, eventId], ['session-1', 2, reminder.id]);
+    await view.timer.clearFocusTarget();
+    saveDone.resolve({ id: sessionId, eventId });
+    await recording;
+
+    assert.equal(view.timer.reminder.id, 'pomodoro-standalone');
+    assert.deepEqual(blockUpdates, [['task-block', 2]]);
 });
 
 test('热重载恢复习惯设置，并用原有迷你窗模式刷新标题控件', async () => {
