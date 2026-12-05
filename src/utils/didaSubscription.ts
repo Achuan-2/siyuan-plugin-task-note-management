@@ -794,6 +794,7 @@ export async function createDidaTask(
     didaTaskId: string;
     didaProjectId: string;
     didaListId: string;
+    didaParentTaskId?: string;
     didaEtag?: string;
     sort?: number;
     customGroupId: string;
@@ -804,14 +805,21 @@ export async function createDidaTask(
         throw new Error(i18n('didaTokenRequired') || 'Please enter Dida365 API token');
     }
 
+    const remoteParentId = task?.parentId ? parentTask?.didaTaskId : undefined;
+    if (task?.parentId && (!remoteParentId || !parentTask.didaProjectId || parentTask.manualDelete)) {
+        throw new Error('The Dida365 parent task is unavailable');
+    }
+
     const listId =
+        (remoteParentId ? parentTask.didaListId || parentTask.didaProjectId : undefined) ||
         extractDidaListIdFromGroupId(task?.customGroupId) ||
-        parentTask?.didaListId ||
         subscription.didaSelectedProjects?.[0]?.id ||
         DIDA_INBOX_LIST_ID;
 
     let targetProjectId: string | null = null;
-    if (listId === DIDA_INBOX_LIST_ID) {
+    if (remoteParentId) {
+        targetProjectId = parentTask.didaProjectId;
+    } else if (listId === DIDA_INBOX_LIST_ID) {
         targetProjectId = await ensureInboxRealProjectId(subscription);
     } else {
         targetProjectId = listId;
@@ -821,6 +829,7 @@ export async function createDidaTask(
     if (targetProjectId) {
         payload.projectId = targetProjectId;
     }
+    if (remoteParentId) payload.parentId = remoteParentId;
     // Dida365 POST /open/v1/task rejects null date values on create; omit unset dates.
     if (!task.date) {
         delete payload.startDate;
@@ -858,6 +867,7 @@ export async function createDidaTask(
         didaTaskId: created.id,
         didaProjectId: resolvedProjectId,
         didaListId: listId,
+        didaParentTaskId: created.parentId || remoteParentId,
         didaEtag: created.etag,
         sort: getLocalDidaTaskSort(created.sortOrder),
         customGroupId: getDidaGroupId(listId),

@@ -2011,13 +2011,20 @@ export class QuickReminderDialog {
         return !(this.mode === 'edit' && !this.reminder);
     }
 
+    private loadHierarchyReminders(): Promise<Record<string, any>> {
+        if (this.reminder?.isSubscribed) {
+            return getAllReminders(this.plugin, this.reminder.projectId, false, 'none', { strict: true });
+        }
+        return this.plugin.loadReminderData();
+    }
+
     private async getSubtasksSummary(): Promise<{ count: number; completedCount: number }> {
         let count = 0;
         let completedCount = 0;
         if (this.mode === 'edit' && this.reminder) {
             // 编辑模式：从数据库获取子任务（包括 ghost 子任务）
-            const reminderData = await this.plugin.loadReminderData();
-            const allTasks = Object.values(reminderData) as any[];
+            const reminderData = await this.loadHierarchyReminders();
+            const allTasks = Object.values(reminderData);
             const combined: any[] = [];
             const seen = new Set<string>();
             let templateParentId = this.reminder.id;
@@ -2135,7 +2142,7 @@ export class QuickReminderDialog {
                 isModifyAllInstances,
                 undefined,
                 this.readOnly,
-                () => this.getTempParentTask()
+                () => ({ ...this.reminder, ...this.getTempParentTask() })
             );
         }
 
@@ -2385,7 +2392,7 @@ export class QuickReminderDialog {
         resultIds.push(rootBaseId);
 
         try {
-            const reminderData = await this.plugin.loadReminderData();
+            const reminderData = await this.loadHierarchyReminders();
             if (reminderData && typeof reminderData === 'object') {
                 const childrenByParentId = new Map<string, string[]>();
                 for (const rem of Object.values(reminderData) as any[]) {
@@ -5708,6 +5715,7 @@ export class QuickReminderDialog {
 
         const removeParentBtn = this.dialog.element.querySelector('#quickRemoveParentBtn') as HTMLButtonElement;
         removeParentBtn?.addEventListener('click', () => {
+            if (this.reminder?.isSubscribed) return;
             this.defaultParentId = undefined;
             if (this.reminder) {
                 this.reminder.parentId = undefined;
@@ -8019,8 +8027,7 @@ export class QuickReminderDialog {
         }
 
         try {
-            // 读取父任务数据
-            const reminderData = await this.plugin.loadReminderData();
+            const reminderData = await this.loadHierarchyReminders();
             let parentTask = reminderData[parentId];
             let instanceDate: string | undefined;
 
@@ -8052,9 +8059,8 @@ export class QuickReminderDialog {
                 parentTaskDisplay.value = displayTitle;
                 parentTaskDisplay.classList.add('ariaLabel'); parentTaskDisplay.setAttribute('aria-label', instanceDate ? i18n("parentInstanceLabel", { title: String(displayTitle) }) : i18n("parentTaskLabel", { title: String(displayTitle) }));
 
-                // 显示查看按钮和删除按钮
                 viewParentBtn.style.display = '';
-                removeParentBtn.style.display = '';
+                removeParentBtn.style.display = this.reminder?.isSubscribed ? 'none' : '';
             } else {
                 // 父任务不存在
                 parentTaskDisplay.value = i18n("parentMissingInParentheses");
@@ -8517,8 +8523,7 @@ export class QuickReminderDialog {
         }
 
         try {
-            // 读取父任务数据
-            const reminderData = await this.plugin.loadReminderData();
+            const reminderData = await this.loadHierarchyReminders();
             let parentTask = reminderData[parentId];
             let isInstanceEdit = false;
             let instanceDate = "";
@@ -8565,6 +8570,7 @@ export class QuickReminderDialog {
                     plugin: this.plugin,
                     isInstanceEdit: isInstanceEdit,
                     instanceDate: isInstanceEdit ? instanceDate : undefined,
+                    readOnly: this.readOnly || Boolean(parentTask.isSubscribed && !parentTask.caldavEditable),
                     eventSource: this.eventSource,
                     onSaved: async () => {
                         // 父任务保存后，刷新当前对话框的父任务显示

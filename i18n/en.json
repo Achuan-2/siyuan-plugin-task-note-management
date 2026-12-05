@@ -3004,5 +3004,6 @@
     "selectParentTask": "Select Parent Task",
     "cannotSetSelfAsParent": "Cannot set a task as its own parent",
     "cannotSetDescendantAsParent": "Cannot set a subtask of this task as its parent",
-    "subscribedTaskCannotBeParent": "Subscribed tasks cannot be set as a parent task"
+    "subscribedTaskCannotBeParent": "Subscribed tasks cannot be set as a parent task",
+    "createSubscribedSubtaskAtSource": "Create subtasks in the source app, then sync the subscription."
 }

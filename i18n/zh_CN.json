@@ -3004,5 +3004,6 @@
     "selectParentTask": "选择父任务",
     "cannotSetSelfAsParent": "不能将任务设为自身的父任务",
     "cannotSetDescendantAsParent": "不能将当前任务的子任务设为父任务",
-    "subscribedTaskCannotBeParent": "订阅任务不能设为父任务"
+    "subscribedTaskCannotBeParent": "订阅任务不能设为父任务",
+    "createSubscribedSubtaskAtSource": "请在订阅来源中创建子任务，再同步订阅。"
 }

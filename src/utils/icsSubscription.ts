@@ -518,6 +518,58 @@ export function getNewDidaRepeatCompletions(currentTask: any, nextTask: any): st
     );
 }
 
+export function canCreateDidaSubtasks(parent: any): boolean {
+    return parent?.isSubscribed === true && parent.subscriptionType === 'dida' &&
+        !parent.isInstance && !parent.isRepeatInstance &&
+        parent.caldavEditable === true && Boolean(parent.subscriptionId && parent.didaTaskId && parent.didaProjectId);
+}
+
+async function createSubscribedDidaTask(plugin: any, subscription: IcsSubscription, task: any, parent: any) {
+    const created = await createDidaTask(subscription, task, parent, plugin);
+    return {
+        ...task,
+        ...created,
+        sort: created.sort ?? task.sort,
+        customGroupId: task.parentId ? created.customGroupId : task.customGroupId || created.customGroupId,
+        url: task.url || created.url,
+        subscriptionType: 'dida',
+    };
+}
+
+/** Persist only the new child in its parent's subscription, with errors propagated to the editor. */
+export async function createDidaSubscriptionSubtask(plugin: any, parent: any, task: any): Promise<any> {
+    if (!canCreateDidaSubtasks(parent) || task.parentId !== parent.id) {
+        throw new Error('The Dida365 parent task is not editable');
+    }
+    return runDidaSubscriptionOperation(plugin, parent.subscriptionId, async () => {
+        const { subscriptions } = await loadSubscriptions(plugin);
+        const subscription = subscriptions[parent.subscriptionId];
+        if (!subscription?.enabled || !isDidaSubscription(subscription) || !isSubscriptionEditable(subscription)) {
+            throw new Error('The Dida365 subscription is not editable');
+        }
+        const tasks = await loadSubscriptionTasks(plugin, subscription.id);
+        const currentParent = tasks[parent.id];
+        if (!currentParent || currentParent.manualDelete || currentParent.didaTaskId !== parent.didaTaskId) {
+            throw new Error('The Dida365 parent task is unavailable');
+        }
+        const saved = tasks[task.id]?.didaTaskId ? tasks[task.id] : await createSubscribedDidaTask(plugin, subscription, {
+            ...task,
+            projectId: subscription.projectId,
+            subscriptionId: subscription.id,
+            isSubscribed: true,
+        }, currentParent);
+        if (saved !== tasks[task.id]) {
+            await saveSubscriptionTasks(plugin, subscription.id, { ...tasks, [task.id]: saved });
+        }
+        return {
+            ...saved,
+            caldavEditable: true,
+            caldavDeletable: isSubscriptionDeletable(subscription),
+            showNoteInCalendar: subscription.showNoteInCalendar,
+        };
+    });
+}
+
 async function syncDidaTaskChanges(
     plugin: any,
     subscription: IcsSubscription,
@@ -632,19 +684,7 @@ async function syncDidaTaskChanges(
         if (isNew) {
             try {
                 const parentTask = nextTask.parentId ? (syncedTasks[nextTask.parentId] || currentTasks?.[nextTask.parentId]) : undefined;
-                const created = await createDidaTask(subscription, nextTask, parentTask, plugin);
-                syncedTasks[id] = {
-                    ...nextTask,
-                    uid: created.uid,
-                    didaTaskId: created.didaTaskId,
-                    didaProjectId: created.didaProjectId,
-                    didaListId: created.didaListId,
-                    didaEtag: created.didaEtag,
-                    sort: created.sort ?? nextTask.sort,
-                    customGroupId: nextTask.customGroupId || created.customGroupId,
-                    url: nextTask.url || created.url,
-                    subscriptionType: 'dida',
-                };
+                syncedTasks[id] = await createSubscribedDidaTask(plugin, subscription, nextTask, parentTask);
             } catch (e: any) {
                 console.warn(`[Dida365] CREATE failed for task ${id}, keeping local state:`, e?.message || e);
                 if (e?.status === 429) {

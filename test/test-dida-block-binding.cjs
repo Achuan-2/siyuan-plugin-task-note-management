@@ -171,6 +171,113 @@ function fixture() {
     };
 }
 
+test('滴答父任务下新建子任务，使用远端父 ID 和父任务所属清单，重同步后仍是子任务', async () => {
+    const f = fixture();
+    f.remote.set('remote-parent', { id: 'remote-parent', projectId: 'list', title: '滴答父任务' });
+    await f.sync();
+    const parent = f.get('remote-parent');
+    assert.notEqual(parent.id, parent.didaTaskId);
+    const child = { id: 'local-child', parentId: parent.id, title: '新子任务', customGroupId: 'dida-list:other' };
+    const created = await f.api.createDidaSubscriptionSubtask(f.plugin, parent, child);
+    assert.equal(f.writes.length, 1);
+    assert.equal(f.writes[0].parentId, parent.didaTaskId);
+    assert.equal(f.writes[0].projectId, parent.didaProjectId);
+    assert.equal(created.parentId, parent.id);
+    assert.equal(created.didaParentTaskId, parent.didaTaskId);
+    assert.equal(created.caldavEditable, true);
+    assert.deepEqual(await f.plugin.loadReminderData(), {});
+
+    await f.api.createDidaSubscriptionSubtask(f.plugin, parent, child);
+    assert.equal(f.writes.length, 1);
+    await f.sync();
+    assert.equal(f.get(created.didaTaskId).id, child.id);
+    assert.equal(f.get(created.didaTaskId).parentId, parent.id);
+});
+
+test('滴答拒绝写入或订阅改为只读时，子任务创建失败且不写本地数据', async () => {
+    const f = fixture();
+    f.remote.set('remote-parent', { id: 'remote-parent', projectId: 'list', title: '滴答父任务' });
+    await f.sync();
+    const parent = f.get('remote-parent');
+    const child = { id: 'local-child', parentId: parent.id, title: '新子任务' };
+
+    f.rateLimitNextWrite();
+    await assert.rejects(f.api.createDidaSubscriptionSubtask(f.plugin, parent, child), { status: 429 });
+    assert.equal((await f.getReminders())[child.id], undefined);
+    assert.deepEqual(await f.plugin.loadReminderData(), {});
+    f.subscription.readonly = true;
+    await assert.rejects(f.api.createDidaSubscriptionSubtask(f.plugin, parent, child), /subscription is not editable/);
+    assert.equal(f.writes.length, 1);
+});
+
+test('父任务从订阅移除后，新建入口不会把子任务误建成顶级任务', async () => {
+    const f = fixture();
+    f.remote.set('remote-parent', { id: 'remote-parent', projectId: 'list', title: '滴答父任务' });
+    await f.sync();
+    const parent = f.get('remote-parent');
+    f.remote.delete('remote-parent');
+    await f.sync();
+
+    await assert.rejects(f.api.createDidaSubscriptionSubtask(f.plugin, parent, {
+        id: 'local-child', parentId: parent.id, title: '新子任务',
+    }), /parent task is unavailable/);
+    assert.equal(f.writes.length, 0);
+});
+
+test('子任务面板行内保存走滴答写回，并用保存后的订阅任务更新列表', async () => {
+    const f = fixture();
+    f.remote.set('remote-parent', { id: 'remote-parent', projectId: 'list', title: '订阅父任务' });
+    await f.sync();
+    const parent = f.get('remote-parent');
+    const relative = '../src/components/dialog/SubtasksDialog.ts';
+    const source = ts.createSourceFile(relative, fs.readFileSync(path.join(__dirname, relative), 'utf8'), ts.ScriptTarget.Latest, true);
+    const declaration = source.statements.find(node => ts.isClassDeclaration(node) && node.name.text === 'SubtasksDialog');
+    const methods = ['persistInlineTitle', 'buildInlineSubtask', 'parseInstanceParentId', 'getOptimisticParentTask'];
+    const code = ts.transpileModule(`class Dialog { ${declaration.members.filter(node => methods.includes(node.name?.getText(source)))
+        .map(node => node.getText(source)).join('\n')} }`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+    const Dialog = new Function('createDidaSubscriptionSubtask', 'window', 'CustomEvent',
+        `${code}; return Dialog;`)(f.api.createDidaSubscriptionSubtask, { dispatchEvent() {} }, class {});
+    const dialog = Object.assign(new Dialog(), {
+        plugin: f.plugin, parentId: parent.id, parentTaskCache: parent, subtasks: [],
+    });
+    assert.equal(await dialog.persistInlineTitle({ id: 'inline-child', parentId: parent.id, title: '行内子任务' }), true);
+    assert.equal(dialog.subtasks[0].isSubscribed, true);
+    assert.equal(dialog.subtasks[0].didaParentTaskId, parent.didaTaskId);
+    assert.deepEqual(await f.plugin.loadReminderData(), {});
+});
+
+test('子任务详情从订阅读取父任务标题，本地任务仍在本地查找', async () => {
+    const f = fixture();
+    f.remote.set('remote-parent', { id: 'remote-parent', projectId: 'list', title: '订阅父任务' });
+    f.remote.set('remote-child', { id: 'remote-child', projectId: 'list', parentId: 'remote-parent', title: '订阅子任务' });
+    await f.sync();
+
+    const relative = '../src/components/dialog/QuickReminderDialog.ts';
+    const source = ts.createSourceFile(relative, fs.readFileSync(path.join(__dirname, relative), 'utf8'), ts.ScriptTarget.Latest, true);
+    const methods = ['loadHierarchyReminders', 'updateParentTaskDisplay'];
+    const declaration = source.statements.find(node => ts.isClassDeclaration(node) && node.name.text === 'QuickReminderDialog');
+    const code = ts.transpileModule(`class Dialog { ${declaration.members.filter(node => methods.includes(node.name?.getText(source)))
+        .map(node => node.getText(source)).join('\n')} }`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+    const Dialog = new Function('getAllReminders', 'i18n', `${code}; return Dialog;`)(f.api.getAllReminders, key => key);
+    const fields = Object.fromEntries(['quickParentTaskGroup', 'quickParentTaskDisplay', 'quickViewParentBtn', 'quickRemoveParentBtn']
+        .map(id => [`#${id}`, { style: {}, classList: { add() {} }, setAttribute() {} }]));
+    const dialog = Object.assign(new Dialog(), {
+        plugin: f.plugin,
+        reminder: f.get('remote-child'),
+        dialog: { element: { querySelector: selector => fields[selector] } },
+        canSelectParentTask: () => false,
+    });
+    await dialog.updateParentTaskDisplay();
+    assert.equal(fields['#quickParentTaskDisplay'].value, '订阅父任务');
+    assert.equal(fields['#quickViewParentBtn'].style.display, '');
+    assert.equal(fields['#quickRemoveParentBtn'].style.display, 'none');
+
+    await f.plugin.saveReminderData({ native: { id: 'native', title: '本地父任务' } });
+    dialog.reminder = { parentId: 'native' };
+    await dialog.updateParentTaskDisplay();
+    assert.equal(fields['#quickParentTaskDisplay'].value, '本地父任务');
+});
+
 async function recurringDidaFixture(repeatFlag = 'RRULE:FREQ=DAILY;COUNT=2') {
     const f = fixture();
     f.remote.set('series', {

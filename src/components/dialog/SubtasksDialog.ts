@@ -14,6 +14,7 @@ import { excludeRepeatInstance, resolveRepeatReminderTimes, addDaysToDate, getDa
 import { getLuteInstance } from "../../utils/luteSingleton";
 import { collectTaskDeletionIds } from "../../utils/taskTreeDeletion";
 import { cloneTaskData } from "../../utils/taskUndoPatch";
+import { canCreateDidaSubtasks, createDidaSubscriptionSubtask, getAllReminders } from "../../utils/icsSubscription";
 
 interface InlineSubtaskTitle {
     id: string;
@@ -227,6 +228,9 @@ export class SubtasksDialog {
     }
 
     private renderContent(showCloseButton: boolean): string {
+        const parent = this.getResolvedRootParentTask();
+        const subscribedParent = Boolean(parent?.isSubscribed);
+        const canCreate = !this.readOnly && (!subscribedParent || canCreateDidaSubtasks(parent));
         return `
                 <div class="subtasks-dialog" style="${showCloseButton ? 'padding: 16px;' : ''} display: flex; flex-direction: column; gap: 16px; max-height: ${showCloseButton ? '80vh' : '100%'};">
                     <div class="subtasks-header" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--b3-border-color); flex-wrap: wrap;">
@@ -234,26 +238,26 @@ export class SubtasksDialog {
                             <svg class="b3-button__icon"><use xlink:href="#iconSort"></use></svg>
                             ${i18n("sort") || "排序"}
                         </button>
-                        ${this.readOnly ? '' : `
+                        ${canCreate ? `
                         <div class="subtasks-header__actions" style="display: flex; align-items: center; gap: 8px; margin-left: auto; flex-wrap: wrap;">
                             <button type="button" id="addSubtaskTopBtn" class="b3-button b3-button--primary">
                                 <svg class="b3-button__icon"><use xlink:href="#iconAdd"></use></svg>
                                 ${i18n("createSubtask")}
                             </button>
-                            <button id="pasteSubtaskBtn" class="b3-button b3-button--outline">
+                            ${subscribedParent ? '' : `<button id="pasteSubtaskBtn" class="b3-button b3-button--outline">
                                 <svg class="b3-button__icon"><use xlink:href="#iconPaste"></use></svg>
                                 ${i18n("pasteSubtasks") || "粘贴新建"}
-                            </button>
+                            </button>`}
                         </div>
-                        `}
+                        ` : ''}
                     </div>
                     <div id="subtasksList" class="subtasks-dialog__list"></div>
-                    ${this.readOnly ? '' : `
+                    ${canCreate ? `
                     <button type="button" id="addSubtaskBtn" class="b3-button b3-button--text subtasks-dialog__add">
                         <svg class="b3-button__icon"><use xlink:href="#iconAdd"></use></svg>
                         ${i18n("createSubtask")}
                     </button>
-                    `}
+                    ` : subscribedParent && !this.readOnly ? `<div class="ft__secondary">${i18n('createSubscribedSubtaskAtSource')}</div>` : ''}
                     ${showCloseButton ? `
                     <div class="subtasks-actions" style="display: flex; gap: 8px; justify-content: flex-end; padding-top: 8px; border-top: 1px solid var(--b3-border-color); flex-wrap: wrap;">
                         <button id="closeSubtasksBtn" class="b3-button b3-button--outline">
@@ -341,7 +345,10 @@ export class SubtasksDialog {
     }
 
     private async loadSubtasks() {
-        const reminderData = await this.plugin.loadReminderData() || {};
+        const parent = this.getResolvedTempParentTask();
+        const reminderData = (parent?.isSubscribed
+            ? await getAllReminders(this.plugin, parent.projectId, false, 'none', { strict: true })
+            : await this.plugin.loadReminderData()) || {};
         const allTasks = Object.values(reminderData) as any[];
         const { targetParentId, instanceDate } = this.parseInstanceParentId(this.parentId);
         const parentTemplate = reminderData[this.parentId] || reminderData[targetParentId];
@@ -847,12 +854,12 @@ export class SubtasksDialog {
                 ...this.getSubtaskBadgeVisibility(task, rootParentId, rootParentTask, subtasksById),
             };
             const taskEl = TaskRenderer.render(task, taskContext, callbacks, level, this.subtasks);
-            if (this.readOnly) {
+            if (this.readOnly || task.isSubscribed) {
                 const checkbox = taskEl.querySelector<HTMLInputElement>('.reminder-task-checkbox');
                 if (checkbox) checkbox.disabled = true;
             } else {
                 this.bindSubtaskSelection(taskEl, task.id);
-                if (!task.isSubscribed) this.bindInlineTitle(task, taskEl);
+                this.bindInlineTitle(task, taskEl);
             }
             return taskEl;
         });
@@ -930,7 +937,7 @@ export class SubtasksDialog {
     }
 
     private addSingleSubtaskActions(menu: Menu, task: any) {
-        if (!this.readOnly) {
+        if (!this.readOnly && (!task.isSubscribed || canCreateDidaSubtasks(task))) {
             menu.addItem({
                 icon: 'iconAdd',
                 label: i18n('createSubtask'),
@@ -947,10 +954,10 @@ export class SubtasksDialog {
         }
         menu.addItem({
             icon: 'iconEdit',
-            label: i18n(this.readOnly ? 'viewTasks' : 'edit'),
+            label: i18n(this.readOnly || (task.isSubscribed && !task.caldavEditable) ? 'viewTasks' : 'edit'),
             click: () => { void this.editSubtask(task); },
         });
-        if (!this.readOnly) {
+        if (!this.readOnly && !task.isSubscribed) {
             menu.addItem({
                 icon: 'iconTrashcan',
                 label: i18n('delete'),
@@ -1025,6 +1032,11 @@ export class SubtasksDialog {
 
     private async startInlineSubtask(parentId = this.getRenderedParentId(null)) {
         if (this.readOnly) return;
+        const parent = this.getOptimisticParentTask(parentId);
+        if (parent?.isSubscribed && !canCreateDidaSubtasks(parent)) {
+            showMessage(i18n('createSubscribedSubtaskAtSource'));
+            return;
+        }
         if (this.inlineTitle && !this.inlineTitle.task && this.inlineTitle.parentId === parentId) {
             this.inlineTitle.input.focus();
             return;
@@ -1351,8 +1363,10 @@ export class SubtasksDialog {
                 }
                 const built = this.buildInlineSubtask(editor.id, title, editor.parentId, parent);
                 optimisticTask = this.isTempMode ? { ...built, isTempSubtask: true } : built;
-                const sortChanges = this.placeInlineSubtask(optimisticTask, editor.afterTaskId);
-                this.applyInlineSortChanges(sortChanges);
+                if (!parent?.isSubscribed) {
+                    const sortChanges = this.placeInlineSubtask(optimisticTask, editor.afterTaskId);
+                    this.applyInlineSortChanges(sortChanges);
+                }
                 this.subtasks.push(optimisticTask);
             }
         }
@@ -1478,12 +1492,17 @@ export class SubtasksDialog {
     }): Promise<boolean> {
         const { id, task, parentId, afterTaskId, title, optimisticTask, previousTitle } = payload;
         try {
-            const data = await this.plugin.loadReminderData(true) || {};
+            const parent = !task ? this.getOptimisticParentTask(parentId) : undefined;
+            const subscribedParent = Boolean(parent?.isSubscribed);
+            const data = subscribedParent ? {} : await this.plugin.loadReminderData(true) || {};
             let savedTask: any;
             let original: any;
             let sortChanges = new Map<string, number>();
 
-            if (task) {
+            if (subscribedParent) {
+                const child = this.buildInlineSubtask(id, title, parentId, parent);
+                savedTask = await createDidaSubscriptionSubtask(this.plugin, parent, child);
+            } else if (task) {
                 const direct = data[task.id];
                 original = direct || data[this.getSubtaskStorageId(task)!];
                 if (!original) throw new Error('The subtask no longer exists');
@@ -1525,7 +1544,7 @@ export class SubtasksDialog {
                     }
                 }
             }
-            await this.plugin.saveReminderData(nextData);
+            if (!subscribedParent) await this.plugin.saveReminderData(nextData);
             if (sortChanges.size) this.applyInlineSortChanges(sortChanges);
             if (!task) {
                 const visibleTask = this.subtasks.find(item => item.id === savedTask.id);
@@ -1605,7 +1624,7 @@ export class SubtasksDialog {
             tempParentName: this.isTempMode && task.parentId === '__TEMP_PARENT__'
                 ? (typeof this.tempParentName === 'function' ? this.tempParentName() : this.tempParentName)
                 : undefined,
-            readOnly: this.readOnly
+            readOnly: this.readOnly || Boolean(task.isSubscribed && !task.caldavEditable)
         });
         dialog.show();
     }
@@ -2185,6 +2204,10 @@ export class SubtasksDialog {
 
     // 显示粘贴新建子任务对话框
     private async showPasteSubtaskDialog() {
+        if (this.getResolvedRootParentTask()?.isSubscribed) {
+            showMessage(i18n('createSubscribedSubtaskAtSource'));
+            return;
+        }
         if (await this.finishPendingChanges() === false) return;
         let parentTask: any = null;
         let instanceDate: string | undefined = undefined;
