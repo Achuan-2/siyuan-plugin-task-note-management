@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const { test } = require('node:test');
+const ts = require('typescript');
 const { createKernelLoader } = require('./helpers/kernel-loader.cjs');
 const load = createKernelLoader();
 const { KernelReminderService, WEBHOOK_STATE_FILE } = load('src/kernel/reminderService.ts');
@@ -75,6 +77,60 @@ test('关闭 Webhook 时，内核仍统一生成任务和习惯事件并推送�
     assert.equal(f.requests.length, 0);
     assert.equal((await f.service.getFrontendEvents()).events.length, 0);
     front.frontend.stop();
+});
+
+test('已同步的滴答提醒进入内核计划，完成、删除和关闭提醒的任务不通知', async t => {
+    const due = { time: '2026-10-08T09:30', dayOffset: -1 };
+    const tasks = {
+        advance: { id: 'advance', title: '提前提醒', date: '2026-10-09', time: '09:30', didaReminderTimes: [due], repeat: { enabled: true, type: 'daily' } },
+        finished: { id: 'finished', date: '2026-10-09', completed: true, didaReminderTimes: [due] },
+        deleted: { id: 'deleted', date: '2026-10-09', manualDelete: true, didaReminderTimes: [due] },
+        silent: { id: 'silent', date: '2026-10-08', time: '09:30', didaReminderTimes: [] },
+    };
+    const f = fixture(t, { 'reminder.json': {}, 'ics-subscriptions.json': { subscriptions: { dida: { id: 'dida', type: 'dida', enabled: true } } },
+        'Subscribe/dida.json': tasks });
+    const schedule = await buildReminderSchedule(tasks, {}, f.files['reminder-settings.json'], {}, at());
+    assert.deepEqual([...schedule.times], ['09:30']);
+    const { events } = await f.service.getFrontendEvents();
+    assert.deepEqual(events.map(event => event.reminderInfo.originalId), ['advance']);
+    assert.equal(events[0].reminderInfo.instanceId, 'advance_2026-10-09');
+});
+
+test('移动端通知计划包含滴答提醒，移除远端提醒后重建并保留本地任务通知', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: at().getTime() });
+    const sourcePath = require.resolve('../src/index.ts');
+    const source = ts.createSourceFile(sourcePath, fs.readFileSync(sourcePath, 'utf8'), ts.ScriptTarget.Latest, true);
+    const pluginClass = source.statements.find(node => ts.isClassDeclaration(node) && node.name.text === 'ReminderPlugin');
+    const names = ['rebuildMobileNotificationPlans', 'buildMobileNotificationPlan', 'isSameMobileNotificationPlan',
+        'calculateAllNotificationTimes', 'extractDateAndTime', 'getRepeatNotificationScanDays'];
+    const methods = pluginClass.members.filter(node => names.includes(node.name?.getText(source))).map(node => node.getText(source));
+    const compiled = ts.transpileModule(`class MobileHost { ${methods.join('\n')} }`, {
+        compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText;
+    const datedTask = { id: 'local', date: '2026-10-08', time: '10:00' };
+    const dida = { id: 'dida', date: '2026-10-08', time: '11:00', isSubscribed: true, subscriptionType: 'dida',
+        didaReminderTimes: [{ time: '2026-10-08T10:30', dayOffset: 0 }] };
+    const tasks = { local: datedTask, dida };
+    const calls = [];
+    const { withSubscribedReminderTimes } = load('src/components/dataManager/repeatUtils.ts');
+    const { getLogicalDateString } = load('src/utils/dateUtils.ts');
+    const MobileHost = new Function('getAllReminders', 'withSubscribedReminderTimes', 'getLogicalDateString', `${compiled}; return MobileHost;`)(
+        async () => tasks, withSubscribedReminderTimes, getLogicalDateString,
+    );
+    const host = Object.assign(new MobileHost(), {
+        habitDataCache: {}, getLinkedTaskPomodoroStatsSnapshot: () => new Map(),
+        getReminderSkipHolidayDataSnapshot: () => ({}), canReminderNotifyOnDate: () => true,
+        cancelAllCurrentDeviceMobileNotifications: async () => { calls.push('cancel'); },
+        scheduleMobileNotificationsAtTimes: async (task, times) => { calls.push([task.id, ...times]); },
+    });
+    const local = ['local', new Date('2026-10-08T10:00').toISOString()];
+    await host.rebuildMobileNotificationPlans();
+    assert.deepEqual(calls, ['cancel', local, ['dida', new Date('2026-10-08T10:30').toISOString()]]);
+    dida.didaReminderTimes = [];
+    calls.length = 0;
+    await host.rebuildMobileNotificationPlans();
+    await host.rebuildMobileNotificationPlans();
+    assert.deepEqual(calls, ['cancel', local]);
 });
 
 for (const [startDate, endDate, due] of [

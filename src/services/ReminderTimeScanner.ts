@@ -1,4 +1,4 @@
-import { generateRepeatInstances, resolveRepeatReminderTimes, addDaysToDate, getDaysDifference } from "../components/dataManager/repeatUtils";
+import { generateRepeatInstances, resolveRepeatReminderTimes, addDaysToDate, getDaysDifference, getRelativeReminderWindow, withSubscribedReminderTimes } from "../components/dataManager/repeatUtils";
 import { isOpenEndedStartDateTask } from "../utils/startDateOverdue";
 import { shouldSkipReminderOnDate, type HolidayData } from "../utils/reminderSkipDate";
 
@@ -24,10 +24,11 @@ export class ReminderTimeScanner {
             for (const reminder of Object.values(reminderData)) {
                 if (!reminder || typeof reminder !== 'object') continue;
 
-                const reminderObj = reminder as any;
+                const reminderObj = withSubscribedReminderTimes(reminder as any);
+                const hasDidaReminderSchedule = Array.isArray(reminderObj.didaReminderTimes);
 
                 // 跳过已完成、已放弃或没有时间的提醒
-                if (reminderObj.completed || reminderObj.kanbanStatus === 'abandoned') continue;
+                if (reminderObj.completed || reminderObj.manualDelete || reminderObj.kanbanStatus === 'abandoned') continue;
                 if (!this.canReminderNotifyOnDate(reminderObj, today, holidayData)) continue;
 
                 // 如果是跨天事件且今日已完成，跳过其所有通知提醒
@@ -60,7 +61,7 @@ export class ReminderTimeScanner {
                     }
 
                     // 检查 time 提醒
-                    if (reminderObj.time && inDateRange) {
+                    if (!hasDidaReminderSchedule && reminderObj.time && inDateRange) {
                         const notifyKey = `${reminderObj.id}_${today}_${reminderObj.time}_time`;
                         if (!this.host.notifiedReminders.has(notifyKey) && this.shouldNotifyNow(reminderObj, today, currentTime, 'time')) {
                             // 二次检查持久化记录，防止多窗口并发
@@ -113,7 +114,12 @@ export class ReminderTimeScanner {
                     }
                 } else {
                     // 处理重复提醒
-                    let instances = generateRepeatInstances(reminderObj, today, today, 100, {
+                    const { lookBackDays, lookAheadDays } = getRelativeReminderWindow(
+                        reminderObj.didaReminderTimes, reminderObj.date, reminderObj.endDate,
+                    );
+                    const instancesStart = lookBackDays ? addDaysToDate(today, -lookBackDays) : today;
+                    const instancesEnd = lookAheadDays ? addDaysToDate(today, lookAheadDays) : today;
+                    let instances = generateRepeatInstances(reminderObj, instancesStart, instancesEnd, Math.max(100, lookBackDays + lookAheadDays + 1), {
                         settings: this.host.settings,
                         holidayData
                     });
@@ -188,7 +194,7 @@ export class ReminderTimeScanner {
 
                         // 检查实例是否需要提醒
                         // 时间提醒
-                        if (instance.time) {
+                        if (!hasDidaReminderSchedule && instance.time) {
                             const notifyKey = `${instanceId}_${today}_${instance.time}_time`;
                             if (!this.host.notifiedReminders.has(notifyKey) && this.shouldNotifyNow(instance, today, currentTime, 'time')) {
                                 // 二次检查持久化记录

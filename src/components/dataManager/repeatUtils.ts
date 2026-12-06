@@ -68,6 +68,14 @@ export interface ReminderTimeConfig {
     everyDay?: boolean;
 }
 
+/** Merge remote reminder times for scheduling without making them editable local entries. */
+export function withSubscribedReminderTimes<T extends { reminderTimes?: any[]; didaReminderTimes?: ReminderTimeConfig[] }>(task: T): T {
+    if (!Array.isArray(task.didaReminderTimes) || task.didaReminderTimes.length === 0) return task;
+    const local = Array.isArray(task.reminderTimes) ? task.reminderTimes : [];
+    const localTimes = new Set(local.map(entry => typeof entry === 'string' ? entry : entry?.time));
+    return { ...task, reminderTimes: [...local, ...task.didaReminderTimes.filter(entry => !localTimes.has(entry.time))] };
+}
+
 function resolveReminderSkipWeekendMode(...sources: any[]): ReminderSkipWeekendMode | undefined {
     for (const source of sources) {
         const mode = normalizeReminderSkipWeekendMode(source?.reminderSkipWeekendMode) ||

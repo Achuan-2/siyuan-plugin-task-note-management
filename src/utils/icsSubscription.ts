@@ -817,7 +817,7 @@ async function saveSubscriptionReminderTasksInternal(
         const next = nextTasks[id];
         // 已同步任务的父子关系由滴答写回路径维护，普通任务保存可能携带拖拽前的快照。
         mergedTasks[id] = isDida && current?.didaTaskId && current.didaTaskId === next?.didaTaskId
-            ? { ...next, parentId: current.parentId, didaParentTaskId: current.didaParentTaskId }
+            ? { ...next, parentId: current.parentId, didaParentTaskId: current.didaParentTaskId, didaReminderTimes: current.didaReminderTimes }
             : next;
     });
 
@@ -1199,6 +1199,7 @@ async function buildTasksFromSubscriptionEvents(
                 ...(isDida && event.sort !== undefined ? { sort: event.sort } : {}),
                 ...(isDida ? {
                     didaNoteFields: event.didaNoteFields,
+                    didaReminderTimes: event.didaReminderTimes,
                     didaCompletedOccurrence: event.repeat?.enabled && event.date === existingTask.didaCompletedOccurrence
                         ? existingTask.didaCompletedOccurrence : undefined,
                 } : {}),
@@ -1426,6 +1427,7 @@ export async function removeSubscription(plugin: any, subscriptionId: string): P
         // Delete subscription tasks file
         const filePath = getSubscriptionFilePath(subscriptionId);
         await removeFile(filePath);
+        await plugin.loadSubscriptionTasks?.(subscriptionId, true);
 
         // Trigger update event
         window.dispatchEvent(new CustomEvent('reminderUpdated', { detail: { source: 'icsSubscription' } }));

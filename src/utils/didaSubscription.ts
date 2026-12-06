@@ -6,6 +6,7 @@ import type { IcsSubscription } from './icsSubscription';
 import { getTaskNotePreviewText, loadTaskNote } from './taskNoteStorage';
 import { getTaskBoundBlockId, parseSiyuanTaskTitle } from './taskTitleLinks';
 import type { RepeatConfig } from '../components/dialog/RepeatSettingsDialog';
+import type { ReminderTimeConfig } from '../components/dataManager/repeatUtils';
 
 const DIDA_API_BASE_URL = 'https://api.dida365.com/open/v1';
 const DIDA_REQUEST_TIMEOUT_MS = 30000;
@@ -110,6 +111,7 @@ export interface DidaRemoteTaskEvent {
     didaProjectId: string;
     didaListId: string;
     didaParentTaskId?: string;
+    didaReminderTimes?: ReminderTimeConfig[];
     didaEtag?: string;
     didaKind?: string;
     didaItems?: DidaChecklistItem[];
@@ -330,6 +332,29 @@ function buildTaskDescription(task: DidaApiTask, content: string, desc: string):
     return joined || undefined;
 }
 
+function parseDidaReminderTimes(task: DidaApiTask, start: Date | null, due: Date | null): ReminderTimeConfig[] {
+    const taskDate = start || due;
+    if (!taskDate || !Array.isArray(task.reminders)) return [];
+
+    const reminders = new Map<string, ReminderTimeConfig>();
+    for (const value of task.reminders) {
+        if (typeof value !== 'string') continue;
+        const trigger = /^TRIGGER(?:;RELATED=(START|END))?:([+-]?P(?:\d+W|(?:\d+D)?(?:T(?:\d+H)?(?:\d+M)?(?:\d+S)?)?))$/i.exec(value.trim());
+        if (!trigger || !/\d/.test(trigger[2])) continue;
+        const anchor = new Date((trigger[1]?.toUpperCase() === 'END' ? due || taskDate : taskDate).getTime());
+        if (task.isAllDay) anchor.setHours(0, 0, 0, 0);
+        const seconds = ICAL.Duration.fromString(trigger[2].toUpperCase()).toSeconds();
+        const notifyAt = new Date(anchor.getTime() + seconds * 1000);
+        if (!Number.isFinite(notifyAt.getTime())) continue;
+        const notifyDate = formatDate(notifyAt);
+        const time = `${notifyDate}T${formatTime(notifyAt)}`;
+        const offset = (Date.parse(notifyDate) - Date.parse(formatDate(taskDate))) / 86400000;
+        // The repeat editor uses day 1 for the first in-range day and negative offsets before it.
+        reminders.set(time, { time, dayOffset: offset > 0 ? offset + 1 : offset });
+    }
+    return [...reminders.values()].sort((a, b) => a.time.localeCompare(b.time));
+}
+
 function convertDidaTaskToEvent(
     task: DidaApiTask,
     listId: string,
@@ -404,6 +429,7 @@ function convertDidaTaskToEvent(
         didaProjectId: task.projectId,
         didaListId: listId,
         didaParentTaskId: task.parentId || undefined,
+        didaReminderTimes: parseDidaReminderTimes(task, startDt, dueDt),
         didaEtag: task.etag,
         didaKind: task.kind,
         didaItems: Array.isArray(task.items) ? task.items : undefined,

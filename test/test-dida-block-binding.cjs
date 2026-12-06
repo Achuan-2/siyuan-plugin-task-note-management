@@ -114,7 +114,8 @@ function fixture() {
         '../components/dataManager/repeatUtils': { parseReminderInstanceId: () => null },
         './icsImport': {
             resolveDefaultKanbanStatus: async () => 'todo',
-            formatDate: date => date.toISOString().slice(0, 10),
+            formatDate: date => date.toLocaleDateString('sv-SE'),
+            formatTime: date => date.toTimeString().slice(0, 5),
             parseIcalRRule: rrule => ({ enabled: true, type: 'daily', endCount: rrule.count || undefined }),
         },
         './caldavSubscription': {},
@@ -228,6 +229,29 @@ test('父任务从订阅移除后，新建入口不会把子任务误建成顶�
         id: 'local-child', parentId: parent.id, title: '新子任务',
     }), /parent task is unavailable/);
     assert.equal(f.writes.length, 0);
+});
+
+test('滴答订阅换算全天、提前和截止提醒，重新同步可更新和移除远端提醒', async () => {
+    const f = fixture();
+    const at = localDateTime => new Date(localDateTime).toISOString();
+    const allDay = { id: 'all-day', projectId: 'list', title: '全天', isAllDay: true,
+        startDate: at('2026-12-08T00:00'), reminders: ['TRIGGER:P0DT9H0M0S', 'TRIGGER:-PT9H', 'TRIGGER:invalid'] };
+    const timed = { id: 'timed', projectId: 'list', title: '定时', startDate: at('2026-12-08T00:15'),
+        dueDate: at('2026-12-08T10:00'), reminders: ['TRIGGER:-PT30M', 'TRIGGER;RELATED=END:-PT30M', 'TRIGGER:-PT30M'] };
+    f.remote.set(allDay.id, allDay);
+    f.remote.set(timed.id, timed);
+    await f.sync();
+    assert.deepEqual(f.get(allDay.id).didaReminderTimes, [
+        { time: '2026-12-07T15:00', dayOffset: -1 }, { time: '2026-12-08T09:00', dayOffset: 0 },
+    ]);
+    assert.deepEqual(f.get(timed.id).didaReminderTimes, [
+        { time: '2026-12-07T23:45', dayOffset: -1 }, { time: '2026-12-08T09:30', dayOffset: 0 },
+    ]);
+    await f.save({ ...f.get(timed.id), reminderTimes: [{ time: '2026-12-08T09:45' }] });
+    delete timed.reminders;
+    await f.sync();
+    assert.deepEqual(f.get(timed.id).didaReminderTimes, []);
+    assert.deepEqual(f.get(timed.id).reminderTimes, [{ time: '2026-12-08T09:45' }]);
 });
 
 test('调整滴答任务的父任务时使用原任务 ID，同步后保留新层级和任务内容', async () => {

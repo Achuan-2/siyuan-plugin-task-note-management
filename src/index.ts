@@ -59,7 +59,8 @@ import type { PomodoroStoreAdapter } from './utils/pomodoroStore';
 import { PomodoroWriteCoordinator } from './utils/pomodoroWriteCoordinator';
 import { ProtectedJsonStorage, type JsonShape } from "./utils/protectedJsonStorage";
 import { TaskNoteDOMManager } from "./components/render/taskNoteDOM";
-import { addDaysToDate, generateRepeatInstances, getDaysDifference, getRelativeReminderWindow, resolveRepeatReminderTimes } from "./components/dataManager/repeatUtils";
+import { addDaysToDate, generateRepeatInstances, getDaysDifference, getRelativeReminderWindow, resolveRepeatReminderTimes, withSubscribedReminderTimes } from "./components/dataManager/repeatUtils";
+import { getAllReminders } from "./utils/icsSubscription";
 import { ReminderNotificationService, type ReminderNotificationInfo } from "./services/ReminderNotificationService";
 import { FrontendReminderService } from "./services/FrontendReminderService";
 import { ReminderEventPresenter } from "./services/ReminderEventPresenter";
@@ -477,6 +478,7 @@ export default class ReminderPlugin extends Plugin {
     // 仅内存缓存（当前设备实例）：任务id -> 未来提醒时间(ISO)数组
     private mobileNotificationPlansCache: Record<string, string[]> | null = null;
     private mobileHabitNotificationPlansCache: Record<string, string[]> | null = null;
+    private mobileNotificationRebuild = Promise.resolve();
     private cleanupFunctions: (() => void)[] = [];
 
     private habitPomodoroAutoSyncTimer: number | null = null;
@@ -4669,7 +4671,10 @@ export default class ReminderPlugin extends Plugin {
             },
             onError: error => console.warn("Failed to receive kernel reminder:", error)
         });
-        const refresh = () => {
+        const refresh = (event?: Event) => {
+            if (this.isInMobileApp && (event as CustomEvent)?.detail?.source === 'icsSubscription') {
+                void this.queueMobileNotificationRebuild();
+            }
             if (this.kernel.state.code !== 2) return;
             void this.kernel.rpc.call['refresh-reminder-schedule']().catch(() => {});
             void this.frontendReminders?.recover();
@@ -4713,6 +4718,13 @@ export default class ReminderPlugin extends Plugin {
         });
         this.desktopEmails.start();
         this.frontendReminders.start();
+        if (this.isInMobileApp) {
+            void this.loadSubscriptionData().then(data => {
+                if (Object.values(data?.subscriptions || {}).some((subscription: any) => subscription?.enabled && subscription.type === 'dida')) {
+                    return this.queueMobileNotificationRebuild();
+                }
+            }).catch(error => console.warn('Failed to load mobile subscription reminder schedules:', error));
+        }
     }
 
     private getReminderSkipHolidayDataSnapshot(): HolidayData {
@@ -5458,97 +5470,60 @@ export default class ReminderPlugin extends Plugin {
             }));
             if (habitsChanged) window.dispatchEvent(new CustomEvent('habitUpdated'));
 
-            // 移动端：数据变化时（包括从其他设备同步），清空当前设备的通知记录并重新生成。
             if (this.isInMobileApp && !subscriptionsOnly && (remindersChanged || has('mobileNotifications'))) {
-                try {
-                    // 加载所有未完成的任务（使用已更新的缓存）
-                    const reminderData = this.reminderDataCache || await this.loadReminderData(true);
-                    const uncompletedReminders = Object.values(reminderData).filter((r: any) => !r.completed && r.kanbanStatus !== 'abandoned');
-
-                    // 为任务和习惯分别构建移动通知计划快照并比较，分开存储以便区分
-                    const currentTaskPlan = this.mobileNotificationPlansCache;
-                    const expectedTaskPlan = this.buildMobileNotificationPlan(uncompletedReminders as any[], 7);
-
-                    let expectedHabitPlan: Record<string, string[]> = {};
-                    try {
-                        const habitData = this.habitDataCache || await this.loadHabitData(true);
-                        if (habitData && typeof habitData === 'object') {
-                            const linkedTaskPomodoroStats = this.getLinkedTaskPomodoroStatsSnapshot();
-                            for (const [hid, habit] of Object.entries(habitData)) {
-                                try {
-                                    const h = habit as any;
-                                    if (h.completed) continue;
-                                    const times = this.calculateHabitNotificationTimes(h, 7, linkedTaskPomodoroStats).map((t) => t.toISOString()).sort();
-                                    if (times.length > 0) {
-                                        expectedHabitPlan[hid] = times;
-                                    }
-                                } catch (e) {
-                                    // 忽略单个习惯计算错误
-                                }
-                            }
-                        }
-                    } catch (e) {
-                        console.warn("[MobileNotification] Failed to build habit notification schedule:", e);
-                    }
-
-                    // 如果任务和习惯的计划都未变化，则跳过重建
-                    const taskSame = this.isSameMobileNotificationPlan(currentTaskPlan, expectedTaskPlan);
-                    const habitSame = this.isSameMobileNotificationPlan(this.mobileHabitNotificationPlansCache, expectedHabitPlan);
-                    if (taskSame && habitSame) {
-                        return;
-                    }
-
-                    // pushMsg('[MobileNotification] 数据变化，通知计划有变化，开始重建通知');
-
-                    // 先取消当前设备已记录的全部系统通知，避免已删除任务的旧通知残留
-                    const canceledCount = await this.cancelAllCurrentDeviceMobileNotifications();
-                    // pushMsg(`[MobileNotification] 已取消当前设备 ${canceledCount} 条旧通知，开始重新生成`);
-
-                    // 基于 expectedTaskPlan 和 expectedHabitPlan 分别生成通知
-                    let scheduledCount = 0;
-
-                    // 任务通知
-                    for (const [reminderId, times] of Object.entries(expectedTaskPlan)) {
-                        try {
-                            const reminder = (reminderData as any) && (reminderData as any)[reminderId];
-                            if (!reminder) continue;
-                            const ids = await this.scheduleMobileNotificationsAtTimes(reminder, times as string[]);
-                            scheduledCount += (ids?.length || 0);
-                        } catch (e) {
-                            console.warn(`[MobileNotification] Failed to reinitialize task notifications: reminderId=${reminderId}`, e);
-                        }
-                    }
-
-                    // 习惯通知
-                    try {
-                        const habitData = this.habitDataCache || await this.loadHabitData(true);
-                        for (const [hid, times] of Object.entries(expectedHabitPlan)) {
-                            try {
-                                const habit = habitData && habitData[hid];
-                                if (!habit) continue;
-                                const ids = await this.scheduleMobileNotificationsAtTimes(habit, times as string[]);
-                                scheduledCount += (ids?.length || 0);
-                            } catch (e) {
-                                console.warn(`[MobileNotification] Failed to reinitialize habit notifications: habitId=${hid}`, e);
-                            }
-                        }
-                    } catch (e) {
-                        console.warn("[MobileNotification] Failed to read habit data while rebuilding habit notifications:", e);
-                    }
-
-                    // 重建后仅更新内存计划快照（不写入 notify.json）
-                    this.mobileNotificationPlansCache = expectedTaskPlan;
-                    this.mobileHabitNotificationPlansCache = expectedHabitPlan;
-
-                } catch (error) {
-                    console.warn("[MobileNotification] Failed to reinitialize mobile notifications:", error);
-                }
+                await this.queueMobileNotificationRebuild();
             }
 
         } catch (err) {
             console.warn("Failed to handle onDataChanged event:", err);
         }
     }
+    private queueMobileNotificationRebuild(): Promise<void> {
+        this.mobileNotificationRebuild = this.mobileNotificationRebuild.then(() => this.rebuildMobileNotificationPlans());
+        return this.mobileNotificationRebuild;
+    }
+
+    private async rebuildMobileNotificationPlans(): Promise<void> {
+        if (this.storageDisposed) return;
+        try {
+            const reminders = await getAllReminders(this, undefined, false, 'none', { strict: true });
+            const tasks = Object.values(reminders).filter((task: any) => !task?.isSubscribed || task.subscriptionType === 'dida');
+            const taskPlan = this.buildMobileNotificationPlan(tasks, 7);
+            const habits = this.habitDataCache || await this.loadHabitData(true);
+            const habitPlan: Record<string, string[]> = {};
+            const linkedTaskStats = this.getLinkedTaskPomodoroStatsSnapshot();
+            for (const [id, habit] of Object.entries(habits || {}) as [string, any][]) {
+                try {
+                    if (!habit || habit.completed) continue;
+                    const times = this.calculateHabitNotificationTimes(habit, 7, linkedTaskStats).map(time => time.toISOString()).sort();
+                    if (times.length > 0) habitPlan[id] = times;
+                } catch (error) {
+                    console.warn(`Failed to calculate mobile notifications for habit ${id}:`, error);
+                }
+            }
+
+            if (this.storageDisposed || (
+                this.isSameMobileNotificationPlan(this.mobileNotificationPlansCache, taskPlan) &&
+                this.isSameMobileNotificationPlan(this.mobileHabitNotificationPlansCache, habitPlan)
+            )) return;
+
+            await this.cancelAllCurrentDeviceMobileNotifications();
+            for (const [plan, source] of [[taskPlan, reminders], [habitPlan, habits]] as const) {
+                for (const [id, times] of Object.entries(plan)) {
+                    try {
+                        await this.scheduleMobileNotificationsAtTimes(source[id], times);
+                    } catch (error) {
+                        console.warn(`Failed to rebuild mobile notifications for ${id}:`, error);
+                    }
+                }
+            }
+            this.mobileNotificationPlansCache = taskPlan;
+            this.mobileHabitNotificationPlansCache = habitPlan;
+        } catch (error) {
+            console.warn('Failed to rebuild mobile notification plans:', error);
+        }
+    }
+
     private addCleanup(fn: () => void) {
         if (this.storageDisposed) fn();
         else this.cleanupFunctions.push(fn);
@@ -5883,6 +5858,8 @@ export default class ReminderPlugin extends Plugin {
      */
     private calculateAllNotificationTimes(reminder: any, daysLimit: number = 0): Date[] {
         if (!reminder || reminder.completed || reminder.kanbanStatus === 'abandoned') return [];
+        reminder = withSubscribedReminderTimes(reminder);
+        const hasDidaReminderSchedule = Array.isArray(reminder.didaReminderTimes);
         const now = new Date();
         const today = getLogicalDateString();
         const holidayData = this.getReminderSkipHolidayDataSnapshot();
@@ -5908,7 +5885,7 @@ export default class ReminderPlugin extends Plugin {
             for (const instance of instances) {
                 if (instance.completed) continue;
                 const instanceTimes: string[] = [];
-                if (instance.time) {
+                if (!hasDidaReminderSchedule && instance.time) {
                     instanceTimes.push(instance.time);
                 }
                 if (instance.reminderTimes && Array.isArray(instance.reminderTimes)) {
@@ -6005,7 +5982,7 @@ export default class ReminderPlugin extends Plugin {
         const isCrossDay = !!(reminder.date && reminder.endDate && reminder.endDate !== reminder.date);
 
         const entries: Array<{ time: string; everyDay: boolean; overrides?: any }> = [];
-        if (reminder.time) {
+        if (!hasDidaReminderSchedule && reminder.time) {
             entries.push({ time: reminder.time, everyDay: isCrossDay });
         }
         if (reminder.reminderTimes && Array.isArray(reminder.reminderTimes)) {
