@@ -66,7 +66,7 @@ test('习惯一周打卡范围支持自然周和最近七天，跨月跨年仍�
     assert.equal(getLocalDateString(rolling.getWeekStartDate()), '2026-11-10');
 });
 
-test('习惯显示设置保存最近七天和无固定频率开关，重开后恢复选择', async () => {
+test('习惯显示设置保存最近七天、周打卡标签和无固定频率开关，重开后恢复选择', async () => {
     const panelPath = 'src/components/panel/HabitPanel.ts';
     const methods = ['showMoreMenu', 'savePanelSettings', 'restorePanelSettings', 'restoreWeekSettings', 'getWeekStartDate']
         .map(method => extractMethod(panelPath, 'HabitPanel', method));
@@ -148,6 +148,31 @@ test('习惯显示设置保存最近七天和无固定频率开关，重开后�
     assert.equal(settings[noFixedFrequency], false);
     assert.equal(anotherPanel.refreshCount, 1);
     assert.equal(openToggle(anotherPanel, noFixedFrequency).icon, '');
+
+    function openWeekLabelOption(targetPanel, mode) {
+        return openToggle(targetPanel, 'habitPanelWeekLabelMode').submenu.find(item => item.label === mode);
+    }
+
+    assert.equal(openWeekLabelOption(anotherPanel, 'date').icon, 'iconSelect');
+    assert.equal(openWeekLabelOption(anotherPanel, 'weekday').icon, '');
+
+    failSave = true;
+    await openWeekLabelOption(anotherPanel, 'weekday').click();
+    assert.equal(openWeekLabelOption(anotherPanel, 'date').icon, 'iconSelect');
+    assert.equal(anotherPanel.refreshCount, 1);
+    assert.deepEqual(messages, ['saveFailed', 'saveFailed']);
+
+    failSave = false;
+    await openWeekLabelOption(anotherPanel, 'weekday').click();
+    assert.equal(settings.habitPanelWeekLabelMode, 'weekday');
+    assert.equal(anotherPanel.refreshCount, 2);
+
+    const panelWithWeekdayLabels = new Fixture(plugin);
+    await panelWithWeekdayLabels.restorePanelSettings();
+    assert.equal(openWeekLabelOption(panelWithWeekdayLabels, 'weekday').icon, 'iconSelect');
+    await openWeekLabelOption(panelWithWeekdayLabels, 'date').click();
+    assert.equal(settings.habitPanelWeekLabelMode, 'date');
+    assert.equal(openWeekLabelOption(panelWithWeekdayLabels, 'date').icon, 'iconSelect');
 });
 
 test('任务迷你悬浮详情避免重复同日时间并保留子元素无障碍标签', () => {
@@ -487,12 +512,23 @@ test('迷你习惯番茄目标已有专注时长但无打卡记录时，不显�
     const dayLabels = header.children.at(-1).children;
     const expectedDates = ['11', '12', '13', '14', '15', '16', '17'].map(day => `2026-11-${day}`);
     assert.deepEqual(dayLabels.map(label => label.title), expectedDates);
+    assert.deepEqual(dayLabels.map(label => label.textContent), ['11', '12', '13', '14', '15', '16', '17']);
     assert.equal(dayLabels.at(-1).className, 'habit-mini__date--today');
+
+    fixture.weekLabelMode = 'weekday';
+    const weekdayHeader = fixture.createGroupHeader(new FakeEl('div'), 'group', '分组', 1, false);
+    const weekdayLabels = weekdayHeader.children.at(-1).children;
+    const expectedWeekdays = ['三', '四', '五', '六', '日', '一', '二'];
+    assert.deepEqual(weekdayLabels.map(label => label.textContent), expectedWeekdays);
+    assert.deepEqual(weekdayLabels.map(label => label.title), expectedDates);
+    assert.equal(weekdayLabels.at(-1).className, 'habit-mini__date--today');
+
     for (const mini of [true, false]) {
         createdButtons.length = 0;
         fixture.createWeekCheckIns({ id: 'h1', title: '专注', checkIns: {}, frequency: { type: 'daily' } }, '2026-11-17', mini);
         assert.deepEqual(createdButtons.map(button => button.title.slice(0, 10)), expectedDates);
         assert.deepEqual(createdButtons.filter(button => button.classList.contains('habit-card__week-day--today')), [createdButtons.at(-1)]);
+        if (!mini) assert.deepEqual(createdButtons.map(button => button.children[0].textContent), expectedWeekdays);
         createdButtons[0].listeners.get('contextmenu')({ preventDefault: () => {}, stopPropagation: () => {} });
         assert.equal(openedDialogDate, '2026-11-11');
     }

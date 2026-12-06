@@ -68,6 +68,8 @@ interface HabitPomodoroStats {
     todayFocusMinutes: number;
 }
 
+type HabitWeekLabelMode = 'date' | 'weekday';
+
 export class HabitPanel {
     private disposed = false;
     private container: HTMLElement;
@@ -83,6 +85,7 @@ export class HabitPanel {
     private viewMode: PanelViewMode = 'standard';
     private weekStartDay: number = 1;
     private showLastSevenDays = false;
+    private weekLabelMode: HabitWeekLabelMode = 'date';
     private checkInDaysMode: HabitCheckInDaysMode = 'total';
     private panelSettingsSave = Promise.resolve(true);
     private groupManager: HabitGroupManager;
@@ -198,10 +201,15 @@ export class HabitPanel {
         }
     }
 
-    private restoreWeekSettings(settings: { weekStartDay: number; habitPanelShowLastSevenDays?: boolean }) {
+    private restoreWeekSettings(settings: {
+        weekStartDay: number;
+        habitPanelShowLastSevenDays?: boolean;
+        habitPanelWeekLabelMode?: HabitWeekLabelMode;
+    }) {
         this.weekStartDay = Number.isInteger(settings.weekStartDay) && settings.weekStartDay >= 0 && settings.weekStartDay <= 6
             ? settings.weekStartDay : 1;
         this.showLastSevenDays = settings.habitPanelShowLastSevenDays === true;
+        this.weekLabelMode = settings.habitPanelWeekLabelMode === 'weekday' ? 'weekday' : 'date';
     }
 
     private savePanelSettings(changes: Record<string, boolean | string | string[]>): Promise<boolean> {
@@ -503,6 +511,25 @@ export class HabitPanel {
                             this.showLastSevenDays = enabled;
                             await this.loadHabits();
                         }
+                    },
+                    {
+                        icon: 'iconCalendar',
+                        label: i18n('habitPanelWeekLabelMode'),
+                        submenu: (['date', 'weekday'] as const).map(mode => ({
+                            icon: this.weekLabelMode === mode ? 'iconSelect' : '',
+                            label: i18n(mode),
+                            click: async () => {
+                                if (mode === this.weekLabelMode) return;
+                                const saved = await this.savePanelSettings({ habitPanelWeekLabelMode: mode });
+                                if (this.disposed) return;
+                                if (!saved) {
+                                    showMessage(i18n('saveFailed'), 3000, 'error');
+                                    return;
+                                }
+                                this.weekLabelMode = mode;
+                                await this.loadHabits();
+                            }
+                        }))
                     },
                     {
                         icon: 'iconCalendar',
@@ -1036,12 +1063,13 @@ export class HabitPanel {
             weekdays.setAttribute('aria-hidden', 'true');
             const today = getLogicalDateString();
             const start = this.getWeekStartDate(today);
+            const weekdayNames = i18n('weekdayNames').split(',');
             for (let index = 0; index < 7; index++) {
                 const name = document.createElement('span');
                 const day = new Date(start);
                 day.setDate(start.getDate() + index);
                 const date = getLocalDateString(day);
-                name.textContent = String(day.getDate());
+                name.textContent = this.weekLabelMode === 'weekday' ? weekdayNames[day.getDay()] : String(day.getDate());
                 name.title = date;
                 if (date === today) name.className = 'habit-mini__date--today';
                 weekdays.appendChild(name);
@@ -1782,9 +1810,9 @@ export class HabitPanel {
                 if (hasActivity || completed) button.classList.add('habit-mini__day--recorded');
                 if (!completed && hasActivity) button.classList.add('habit-mini__day--partial');
             } else {
-                const dayNumber = document.createElement('span');
-                dayNumber.className = 'habit-card__week-date';
-                dayNumber.textContent = String(day.getDate());
+                const dayLabel = document.createElement('span');
+                dayLabel.className = 'habit-card__week-date';
+                dayLabel.textContent = this.weekLabelMode === 'weekday' ? weekdayNames[day.getDay()] : String(day.getDate());
                 const status = document.createElement('span');
                 status.className = 'habit-card__week-status';
                 // 旧数据可能只有 count，缺少逐条 emoji；沿用统计页的回退图标。
@@ -1814,7 +1842,7 @@ export class HabitPanel {
                                 ? (date < today ? '×' : '·')
                                 : '—';
                 }
-                button.append(dayNumber, status);
+                button.append(dayLabel, status);
             }
 
             const checkInState = completed ? i18n('habitWeekCompleted')

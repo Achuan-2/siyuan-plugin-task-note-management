@@ -258,6 +258,7 @@ export const DEFAULT_SETTINGS = {
     habitPanelCheckInDaysMode: 'total' as 'total' | 'streak',
     habitPanelShowNoFixedFrequencyInTodayPending: false,
     habitPanelShowLastSevenDays: false,
+    habitPanelWeekLabelMode: 'date' as 'date' | 'weekday',
     habitPanelViewMode: 'standard' as 'standard' | 'mini',
     // 日历上传：ICS云端同步配置
     icsSyncInterval: 'daily', // 'manual' | '15min' | 'hourly' | '4hour' | '12hour' | 'daily' | 'dailyAt'

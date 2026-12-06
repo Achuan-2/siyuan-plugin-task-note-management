@@ -2156,6 +2156,8 @@
     "persistDays": "Streak: ${count} days",
     "habitCheckInDaysDisplay": "Check-in Days Display",
     "habitPanelShowLastSevenDays": "Show Last 7 Days in Weekly Check-ins",
+    "habitPanelWeekLabelMode": "Weekly Check-in Labels",
+    "weekday": "Weekday",
     "habitShowTotalCheckInDays": "Total Checked-in Days",
     "habitShowStreakDays": "Consecutive Days",
     "habitWeekCompleted": "Complete",
