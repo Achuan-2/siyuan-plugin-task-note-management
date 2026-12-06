@@ -12,7 +12,7 @@ import { sendKernelEmail, normalizeEmailSettings, SMTP_EMAIL_DUE_METHOD, type Em
 import { generateRepeatInstances, getRepeatInstanceOriginalKey, getRepeatInstanceState } from '../components/dataManager/repeatUtils';
 import { getLocalDateString, getLogicalDateString, getLocalTimeString, setDayStartTime, setSingleDateDefaultRole } from '../utils/dateUtils';
 import { shouldSkipReminderOnDate, type HolidayData } from '../utils/reminderSkipDate';
-import { getTimedTaskAdvanceReminderI18nKey } from '../utils/timedTaskAdvanceReminder';
+import { getTimedTaskAdvanceNotificationI18nKey } from '../utils/timedTaskAdvanceReminder';
 import { shouldTreatStartDateOnlyAsOverdue } from '../utils/startDateOverdue';
 import { getHabitReminderTimesForDate, hasHabitPomodoroGoal, isHabitActiveOnDate, shouldCheckInOnDate, isHabitCompletedOnDate } from '../utils/habitUtils';
 import { buildLinkedHabitPomodoroData, getLinkedTaskPomodoroStatsByDate } from '../utils/linkedHabitPomodoro';
@@ -300,7 +300,7 @@ export class KernelReminderService {
                 const rawTime = field === 'reminderTimes' ? triggeredTime : reminder.time;
                 const displayTime = rawTime?.split(/[T ]/).pop()?.slice(0, 5) || '';
                 const advanceLabel = field === 'advance' && advancePreset
-                    ? this.translate(getTimedTaskAdvanceReminderI18nKey(advancePreset) || '')
+                    ? this.translate(getTimedTaskAdvanceNotificationI18nKey(advancePreset) || '')
                     : '';
                 const timeNote = field === 'advance'
                     ? advanceLabel

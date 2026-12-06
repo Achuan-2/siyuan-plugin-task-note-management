@@ -168,9 +168,9 @@ test('内核构建产物不包含被排除的重量级依赖与全量前端翻�
     assert.ok(!code.includes('彭祖百忌') && !code.includes('lunar-typescript'), '不应打入完整 lunar-typescript');
     assert.ok(!code.includes('pomodoroAutoStartBreak'), '不应打入未使用的前端全量 i18n 键');
     for (const label of [
-        '5分钟前', '15分钟前', '30分钟前', '1小时前', '2小时前', '1天前', '2天前', '3天前', '1周前',
-        '5 minutes before', '15 minutes before', '30 minutes before', '1 hour before',
-        '2 hours before', '1 day before', '2 days before', '3 days before', '1 week before',
+        '5分钟后', '15分钟后', '30分钟后', '1小时后', '2小时后', '1天后', '2天后', '3天后', '1周后',
+        'in 5 minutes', 'in 15 minutes', 'in 30 minutes', 'in 1 hour',
+        'in 2 hours', 'in 1 day', 'in 2 days', 'in 3 days', 'in 1 week',
     ]) {
         assert.ok(code.includes(label), `dist/kernel.js 缺少提前提醒文案: ${label}`);
     }

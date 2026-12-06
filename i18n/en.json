@@ -3025,5 +3025,14 @@
     "advanceReminder1d": "1 day before",
     "advanceReminder2d": "2 days before",
     "advanceReminder3d": "3 days before",
-    "advanceReminder1w": "1 week before"
+    "advanceReminder1w": "1 week before",
+    "advanceReminderIn5m": "in 5 minutes",
+    "advanceReminderIn15m": "in 15 minutes",
+    "advanceReminderIn30m": "in 30 minutes",
+    "advanceReminderIn1h": "in 1 hour",
+    "advanceReminderIn2h": "in 2 hours",
+    "advanceReminderIn1d": "in 1 day",
+    "advanceReminderIn2d": "in 2 days",
+    "advanceReminderIn3d": "in 3 days",
+    "advanceReminderIn1w": "in 1 week"
 }

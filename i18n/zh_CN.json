@@ -3025,5 +3025,14 @@
     "advanceReminder1d": "1天前",
     "advanceReminder2d": "2天前",
     "advanceReminder3d": "3天前",
-    "advanceReminder1w": "1周前"
+    "advanceReminder1w": "1周前",
+    "advanceReminderIn5m": "5分钟后",
+    "advanceReminderIn15m": "15分钟后",
+    "advanceReminderIn30m": "30分钟后",
+    "advanceReminderIn1h": "1小时后",
+    "advanceReminderIn2h": "2小时后",
+    "advanceReminderIn1d": "1天后",
+    "advanceReminderIn2d": "2天后",
+    "advanceReminderIn3d": "3天后",
+    "advanceReminderIn1w": "1周后"
 }

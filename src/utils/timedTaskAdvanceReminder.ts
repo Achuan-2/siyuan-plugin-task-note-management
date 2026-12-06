@@ -5,18 +5,19 @@ export interface TimedTaskAdvanceReminderPresetDefinition {
     offsetMinutes: number;
     offsetDays?: number;
     i18nKey: string;
+    notifyI18nKey: string;
 }
 
 export const TIMED_TASK_ADVANCE_REMINDER_PRESETS = [
-    { key: '5m', offsetMinutes: 5, i18nKey: 'advanceReminder5m' },
-    { key: '15m', offsetMinutes: 15, i18nKey: 'advanceReminder15m' },
-    { key: '30m', offsetMinutes: 30, i18nKey: 'advanceReminder30m' },
-    { key: '1h', offsetMinutes: 60, i18nKey: 'advanceReminder1h' },
-    { key: '2h', offsetMinutes: 120, i18nKey: 'advanceReminder2h' },
-    { key: '1d', offsetMinutes: 24 * 60, offsetDays: 1, i18nKey: 'advanceReminder1d' },
-    { key: '2d', offsetMinutes: 2 * 24 * 60, offsetDays: 2, i18nKey: 'advanceReminder2d' },
-    { key: '3d', offsetMinutes: 3 * 24 * 60, offsetDays: 3, i18nKey: 'advanceReminder3d' },
-    { key: '1w', offsetMinutes: 7 * 24 * 60, offsetDays: 7, i18nKey: 'advanceReminder1w' },
+    { key: '5m', offsetMinutes: 5, i18nKey: 'advanceReminder5m', notifyI18nKey: 'advanceReminderIn5m' },
+    { key: '15m', offsetMinutes: 15, i18nKey: 'advanceReminder15m', notifyI18nKey: 'advanceReminderIn15m' },
+    { key: '30m', offsetMinutes: 30, i18nKey: 'advanceReminder30m', notifyI18nKey: 'advanceReminderIn30m' },
+    { key: '1h', offsetMinutes: 60, i18nKey: 'advanceReminder1h', notifyI18nKey: 'advanceReminderIn1h' },
+    { key: '2h', offsetMinutes: 120, i18nKey: 'advanceReminder2h', notifyI18nKey: 'advanceReminderIn2h' },
+    { key: '1d', offsetMinutes: 24 * 60, offsetDays: 1, i18nKey: 'advanceReminder1d', notifyI18nKey: 'advanceReminderIn1d' },
+    { key: '2d', offsetMinutes: 2 * 24 * 60, offsetDays: 2, i18nKey: 'advanceReminder2d', notifyI18nKey: 'advanceReminderIn2d' },
+    { key: '3d', offsetMinutes: 3 * 24 * 60, offsetDays: 3, i18nKey: 'advanceReminder3d', notifyI18nKey: 'advanceReminderIn3d' },
+    { key: '1w', offsetMinutes: 7 * 24 * 60, offsetDays: 7, i18nKey: 'advanceReminder1w', notifyI18nKey: 'advanceReminderIn1w' },
 ] as const;
 
 export type TimedTaskAdvanceReminderPreset =
@@ -26,6 +27,7 @@ export interface TimedTaskAdvanceOccurrence {
     preset: TimedTaskAdvanceReminderPreset;
     offsetMinutes: number;
     i18nKey: string;
+    notifyI18nKey: string;
     date: string;
     time: string;
     dateTime: string;
@@ -57,6 +59,11 @@ export function getGlobalTimedTaskAdvanceReminders(settings?: any): TimedTaskAdv
 export function getTimedTaskAdvanceReminderI18nKey(preset?: string): string | undefined {
     if (!preset) return undefined;
     return PRESET_MAP.get(preset)?.i18nKey;
+}
+
+export function getTimedTaskAdvanceNotificationI18nKey(preset?: string): string | undefined {
+    if (!preset) return undefined;
+    return PRESET_MAP.get(preset)?.notifyI18nKey;
 }
 
 export function getTimedTaskAdvanceLookAheadDays(settings?: any): number {
@@ -146,6 +153,7 @@ export function computeTimedTaskAdvanceOccurrences(
             preset: preset.key,
             offsetMinutes: preset.offsetMinutes,
             i18nKey: preset.i18nKey,
+            notifyI18nKey: preset.notifyI18nKey,
             date,
             time,
             dateTime: `${date}T${time}`,

@@ -5795,7 +5795,7 @@ export default class ReminderPlugin extends Plugin {
             if (normalizedTaskTime && anchorDate) {
                 const occurrences = computeTimedTaskAdvanceOccurrences(anchorDate, normalizedTaskTime, this.settings);
                 for (const occ of occurrences) {
-                    const label = i18n(occ.i18nKey);
+                    const label = i18n(occ.notifyI18nKey);
                     if (!reminder.repeat?.enabled) {
                         advanceByDateTime[occ.dateTime] = { label, taskTime: normalizedTaskTime };
                     } else if (occ.time !== normalizedTaskTime) {

@@ -399,13 +399,13 @@ test('时间段任务全局提前提醒进入内核计划与通知，排除全�
     assert.equal(todayEvent.reminderInfo._triggerField, 'advance');
     assert.equal(todayEvent.reminderInfo.advancePreset, '15m');
     assert.equal(todayEvent.reminderInfo.time, '09:45');
-    assert.equal(todayEvent.message, '09:45 评审会（15分钟前）');
+    assert.equal(todayEvent.message, '09:45 评审会（15分钟后）');
 
     const weekEvent = byId.get('nextWeekTimed');
     assert.equal(weekEvent.reminderInfo._triggerField, 'advance');
     assert.equal(weekEvent.reminderInfo.advancePreset, '1w');
     assert.equal(weekEvent.reminderInfo.date, '2026-10-15');
-    assert.equal(weekEvent.message, '09:30 发布日（1周前）');
+    assert.equal(weekEvent.message, '09:30 发布日（1周后）');
 
     // 手动 reminderTimes 与全局 15m 命中同一分钟时，只触发一次手动提醒，不重复推送
     const dedupEvent = byId.get('dedupManual');
