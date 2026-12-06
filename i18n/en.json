@@ -25,6 +25,7 @@
     "calendarView": "Calendar View",
     "habitCalendar": "Habit Calendar",
     "showHabits": "Show Habits",
+    "showHabitsOnlyInTimeline": "Show only in timeline",
     "showTasks": "Show Tasks",
     "switchViewType": "Switch View Type",
     "viewTypeTimeline": "Timeline",

@@ -1574,6 +1574,13 @@ export class CalendarView {
         displaySettingsDropdown.appendChild(habitDisplayGroup.item);
         displaySettingsDropdown.appendChild(habitDisplaySubItems);
 
+        const habitTimelineOnlyItem = createSwitchItem(i18n("showHabitsOnlyInTimeline"), this.calendarConfigManager.getShowHabitsOnlyInTimeline(), async (checked) => {
+            await this.calendarConfigManager.setShowHabitsOnlyInTimeline(checked);
+            await this.refreshEvents();
+        });
+        habitDisplaySubItems.appendChild(habitTimelineOnlyItem);
+        const habitTimelineOnlySwitch = habitTimelineOnlyItem.querySelector('input')!;
+
         // 习惯打卡时间显示开关
         const showHabitCheckInTimeItem = createSwitchItem(i18n("showHabitCheckInTime") || "显示习惯实际打卡时间", this.showHabitCheckInTime, async (checked) => {
             this.showHabitCheckInTime = checked;
@@ -1753,6 +1760,7 @@ export class CalendarView {
             projectDropdown.style.display = 'none';
             categoryDropdown.style.display = 'none';
             if (!isVisible) {
+                habitTimelineOnlySwitch.checked = this.calendarConfigManager.getShowHabitsOnlyInTimeline();
                 this.positionDisplaySettingsDropdown(displaySettingsDropdown, displaySettingsButton);
             }
         });
@@ -8768,9 +8776,9 @@ export class CalendarView {
             const events = [];
 
             // 获取当前视图的日期范围
+            const currentView = this.calendar?.view;
             let startDate, endDate;
-            if (this.calendar && this.calendar.view) {
-                const currentView = this.calendar.view;
+            if (currentView) {
                 startDate = getLocalDateString(currentView.activeStart);
                 endDate = getLocalDateString(currentView.activeEnd);
             } else {
@@ -9092,8 +9100,9 @@ export class CalendarView {
             }
 
             // 添加习惯事件
-            if (this.showHabits) {
-                await this.addHabitEventsToList(events, startDate, endDate);
+            const showHabitsOnlyInTimeline = this.calendarConfigManager.getShowHabitsOnlyInTimeline();
+            if (this.showHabits && (!showHabitsOnlyInTimeline || currentView?.type.startsWith('timeGrid'))) {
+                await this.addHabitEventsToList(events, startDate, endDate, !showHabitsOnlyInTimeline);
             }
 
             // Add Pomodoro records if enabled and in Day/Week view
@@ -9347,7 +9356,7 @@ export class CalendarView {
         return ordered;
     }
 
-    private async addHabitEventsToList(events: any[], startDate: string, endDate: string) {
+    private async addHabitEventsToList(events: any[], startDate: string, endDate: string, showAllDayHabits: boolean) {
         try {
             const habitData = await this.plugin.loadHabitData();
             const habits = await this.getOrderedHabitsForCalendar(Object.values(habitData || {}) as any[]);
@@ -9395,8 +9404,8 @@ export class CalendarView {
                     if (this.currentCompletionFilter === 'incomplete' && completed) continue;
 
                     const reminderTimes = getHabitReminderTimesForDate(habit, dateStr);
-                    // 无提醒时间的习惯作为全天事件显示，不受提醒时间显示开关影响。
-                    if (!reminderTimes.length) {
+                    // 无提醒时间的习惯在允许显示全天习惯时作为全天事件显示。
+                    if (showAllDayHabits && !reminderTimes.length) {
                         events.push({
                             id: `habit-${habit.id}-${dateStr}`,
                             title: habit.title || i18n("unnamedTask"),

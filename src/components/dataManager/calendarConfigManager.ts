@@ -30,6 +30,7 @@ export interface CalendarConfig {
     completedTaskTimeUseTaskColor: boolean; // 完成任务时间使用任务上色方式
     showTasks: boolean; // 是否显示任务
     showHabits: boolean; // 是否显示习惯
+    showHabitsOnlyInTimeline: boolean; // 仅在时间轴显示有时间的习惯事件
     showReminderTime: boolean; // 是否显示任务提醒时间
     alwaysShowHabitReminderTime: boolean; // 是否始终显示习惯提醒时间
     showHabitCheckInTime: boolean; // 是否显示习惯打卡时间
@@ -72,6 +73,7 @@ export class CalendarConfigManager {
             completedTaskTimeUseTaskColor: false, // 默认不使用任务上色方式
             showTasks: true, // 默认显示任务
             showHabits: true, // 默认显示习惯
+            showHabitsOnlyInTimeline: false,
             showReminderTime: true, // 默认显示任务提醒时间
             alwaysShowHabitReminderTime: false, // 默认不始终显示习惯提醒时间
             showHabitCheckInTime: false, // 默认不显示习惯打卡时间
@@ -121,6 +123,7 @@ export class CalendarConfigManager {
             settings.calendarCompletedTaskTimeUseTaskColor = this.config.completedTaskTimeUseTaskColor;
             settings.calendarShowTasks = this.config.showTasks;
             settings.calendarShowHabits = this.config.showHabits;
+            settings.calendarShowHabitsOnlyInTimeline = this.config.showHabitsOnlyInTimeline;
             settings.calendarShowReminderTime = this.config.showReminderTime;
             settings.calendarAlwaysShowHabitReminderTime = this.config.alwaysShowHabitReminderTime;
             settings.calendarShowHabitCheckInTime = this.config.showHabitCheckInTime;
@@ -194,6 +197,7 @@ export class CalendarConfigManager {
                 completedTaskTimeUseTaskColor: settings.calendarCompletedTaskTimeUseTaskColor === true, // 默认为 false
                 showTasks: settings.calendarShowTasks !== false, // 默认为 true
                 showHabits: settings.calendarShowHabits !== false, // 默认为 true
+                showHabitsOnlyInTimeline: settings.calendarShowHabitsOnlyInTimeline === true,
                 showReminderTime: settings.calendarShowReminderTime !== false, // 默认为 true
                 alwaysShowHabitReminderTime: settings.calendarAlwaysShowHabitReminderTime === true, // 默认为 false
                 showHabitCheckInTime: settings.calendarShowHabitCheckInTime === true, // 默认为 false
@@ -230,6 +234,7 @@ export class CalendarConfigManager {
                 completedTaskTimeUseTaskColor: false,
                 showTasks: true,
                 showHabits: true,
+                showHabitsOnlyInTimeline: false,
                 showReminderTime: true,
                 alwaysShowHabitReminderTime: false,
                 showHabitCheckInTime: false,
@@ -488,6 +493,15 @@ export class CalendarConfigManager {
 
     public getShowHabits(): boolean {
         return this.config.showHabits !== false;
+    }
+
+    public async setShowHabitsOnlyInTimeline(show: boolean) {
+        this.config.showHabitsOnlyInTimeline = show;
+        await this.saveConfig();
+    }
+
+    public getShowHabitsOnlyInTimeline(): boolean {
+        return this.config.showHabitsOnlyInTimeline;
     }
 
     public async setShowReminderTime(show: boolean) {

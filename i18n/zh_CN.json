@@ -25,6 +25,7 @@
     "calendarView": "任务日历视图",
     "habitCalendar": "习惯日历",
     "showHabits": "显示习惯",
+    "showHabitsOnlyInTimeline": "仅在时间轴显示",
     "showTasks": "显示任务",
     "switchViewType": "样式",
     "viewTypeTimeline": "时间轴",

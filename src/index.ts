@@ -202,6 +202,7 @@ export const DEFAULT_SETTINGS = {
     calendarShowPomodoro: true, // 是否显示番茄专注时间
     calendarShowPomodoroDuration: false, // 是否在全天区域置顶显示每日总专注时长
     calendarAlwaysShowHabitReminderTime: false, // 日历视图是否始终显示习惯提醒时间
+    calendarShowHabitsOnlyInTimeline: false, // 日历视图是否仅在时间轴显示习惯
     calendarShowHabitCheckInTime: false, // 日历视图是否显示习惯打卡时间
     showCalendarEventCheckbox: true, // 是否显示日历事件前的复选框
     calendarHolidayIcsUrl: 'https://www.shuyz.com/githubfiles/china-holiday-calender/master/holidayCal.ics?token=cb429c2a-81a6-4c26-8f35-4f4bf0c84b2c&compStart=*&compEnd=*', // 节假日ICS URL
