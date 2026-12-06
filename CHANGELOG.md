@@ -1,3 +1,39 @@
+## v7.3.2 / 20261206
+
+- 🔔 提醒与通知
+  - 任务提醒规则新增「时间段任务全局提前提醒」，支持多选 5 分钟前至 1 周前共 9 项预设，覆盖普通、跨天、重复及移动实例，排除全天任务与已同步滴答清单提醒规则的任务，并同步纳入移动端系统定时通知。
+  - 修复已结束或未开始的习惯仍会触发提醒的问题。
+- 🔄 滴答清单与数据同步
+  - 修复滴答清单订阅任务不触发提醒的问题，同步滴答的全天、提前及截止提醒并保留插件内额外设置的提醒，同时纳入移动端系统定时通知。
+  - 完善可写滴答清单任务的子任务操作：支持在任务详情中行内新建子任务、在项目看板右键新建子任务，以及在桌面端和移动端看板中拖拽任务成为子任务并同步写回；修复已有父任务在详情中被误报已删除的问题。
+  - 修复保存任务时覆盖思源刚同步数据的问题：写入前等待已开始的同步并合并最新磁盘数据，拦截同字段冲突与对已删除任务的编辑，避免未修改的备注被旧数据回写。
+- 🍅 番茄钟与习惯
+  - 番茄专注支持选择和切换习惯，并支持按习惯分组筛选，筛选逻辑与习惯侧栏保持一致（[#366](https://github.com/Achuan-2/siyuan-plugin-task-note-management/pull/366)）。
+  - 习惯侧栏的周打卡支持显示最近 7 天（[#365](https://github.com/Achuan-2/siyuan-plugin-task-note-management/pull/365)），并支持在日期与星期显示之间切换，标准视图与极简视图共用该设置。
+  - 习惯侧栏的「今日待打卡」支持按设置显示无固定频率习惯（[#367](https://github.com/Achuan-2/siyuan-plugin-task-note-management/pull/367)）。
+- 📅 日历、看板与四象限
+  - 日历视图的习惯显示设置新增「仅在时间轴显示」选项，开启后仅在日、周和多日时间轴视图展示定时习惯。
+  - 优化项目看板状态页签勾选完成任务时的局部刷新，避免触发全量重载。
+  - 加快四象限视图加载速度，并将四个象限标题图标统一为白色描边 SVG。
+
+---
+
+- 🔔 Reminders and notifications
+  - Added "Global advance reminders for timed tasks" under task reminder rules, supporting multiple selections across 9 presets from 5 minutes to 1 week before start time for regular, multi-day, recurring and moved task instances (excluding all-day tasks and tasks synced with Dida365 reminder rules), including mobile scheduled notifications.
+  - Fixed ended or not-yet-started habits still triggering reminders.
+- 🔄 Dida365 and data sync
+  - Fixed Dida365 subscribed tasks not triggering reminders by syncing all-day, advance and due reminders while preserving extra plugin reminders, and including them in mobile scheduled notifications.
+  - Improved subtask support for writable Dida365 lists: create subtasks inline in task details or from the project board context menu, drag and drop tasks onto cards on desktop and mobile boards to nest them as subtasks and sync back, and fixed existing parent tasks being misreported as deleted in details.
+  - Prevented task saves from overwriting freshly synced SiYuan data by waiting for in-progress syncs, merging changes with the latest disk data, blocking same-field conflicts and edits to deleted tasks, and avoiding rewriting untouched notes.
+- 🍅 Pomodoro and habits
+  - Added support for choosing and switching habits in Pomodoro focus sessions, with habit group filtering consistent with the habit sidebar ([#366](https://github.com/Achuan-2/siyuan-plugin-task-note-management/pull/366)).
+  - Added an option to show the last 7 days in weekly check-ins on the habit sidebar ([#365](https://github.com/Achuan-2/siyuan-plugin-task-note-management/pull/365)), and support switching weekly check-in labels between dates and weekdays across both standard and mini views.
+  - Added an option to include habits with no fixed frequency in today's pending list on the habit sidebar ([#367](https://github.com/Achuan-2/siyuan-plugin-task-note-management/pull/367)).
+- 📅 Calendar, project boards and Eisenhower matrix
+  - Added a "Show only in timeline" option under calendar habit display settings to display timed habits only in day, week and multi-day timeline views.
+  - Avoided full reloads when checking off tasks under status tabs on project boards.
+  - Improved Eisenhower matrix loading speed and unified quadrant header icons with white outline SVGs.
+
 ## v7.3.1 / 20261122
 - 🐛 修复滴答清单重复实例完成后同步后复原
 - ⚡ 加快项目看板冷启动首屏加载速度
