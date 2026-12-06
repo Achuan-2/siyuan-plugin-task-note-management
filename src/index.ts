@@ -423,7 +423,7 @@ export default class ReminderPlugin extends Plugin {
     private mobileTaskShortcut: MobileTaskShortcut | null = null;
     private calendarTopBarEl: HTMLElement | null = null; // 日历视图顶栏按钮
     private pomodoroTopBarEl: HTMLElement | null = null;
-    private pomodoroTopBarBusy = false;
+    private pomodoroWindowToggleBusy = false;
 
     // ICS 云端同步相关
     // ICS 订阅同步相关
@@ -4522,10 +4522,14 @@ export default class ReminderPlugin extends Plugin {
         }
     }
 
+    private supportsStandalonePomodoroWindow(frontend = getFrontend()): boolean {
+        return !this.isInMobileApp && frontend.startsWith('desktop') && typeof (window as any).require === 'function';
+    }
+
     private syncPomodoroTopBar(settings: any): void {
         const frontend = getFrontend();
         const mobile = this.isInMobileApp || frontend.endsWith('mobile');
-        const enabled = (mobile || (!frontend.startsWith('browser') && typeof (window as any).require === 'function')) &&
+        const enabled = (mobile || this.supportsStandalonePomodoroWindow(frontend)) &&
             settings.enablePomodoroTopBar !== false;
         if (enabled && !this.pomodoroTopBarEl) {
             this.pomodoroTopBarEl = this.addTopBar({
@@ -4539,8 +4543,8 @@ export default class ReminderPlugin extends Plugin {
     }
 
     private async togglePomodoroWindow(): Promise<void> {
-        if (this.pomodoroTopBarBusy || this.storageDisposed) return;
-        this.pomodoroTopBarBusy = true;
+        if (this.pomodoroWindowToggleBusy || this.storageDisposed) return;
+        this.pomodoroWindowToggleBusy = true;
         const manager = PomodoroManager.getInstance();
         let newTimer: PomodoroTimer | null = null;
         try {
@@ -4571,7 +4575,7 @@ export default class ReminderPlugin extends Plugin {
                 id: 'pomodoro-standalone', title: i18n('pomodoroFocusDefault')
             }, { ...settings, globalWindowEnabled: !mobile }, false, undefined, this);
             manager.setCurrentPomodoroTimer(newTimer);
-            // 顶栏仅打开待开始的窗口；任务菜单的 show() 仍直接开始计时。
+            // 打开待开始的窗口，等用户主动开始计时。
             await newTimer.show(false);
             const windowReady = mobile ? await newTimer.showFloatingWindow() : newTimer.isStandaloneWindow();
             if (this.storageDisposed || !windowReady) {
@@ -4587,7 +4591,7 @@ export default class ReminderPlugin extends Plugin {
                 showMessage(i18n('operationFailed'), 3000);
             }
         } finally {
-            this.pomodoroTopBarBusy = false;
+            this.pomodoroWindowToggleBusy = false;
         }
     }
 
@@ -5238,6 +5242,17 @@ export default class ReminderPlugin extends Plugin {
      * 注册快捷键命令
      */
     private registerCommands() {
+        if (this.supportsStandalonePomodoroWindow()) {
+            const togglePomodoroWindow = () => this.togglePomodoroWindow();
+            this.addCommand({
+                langKey: 'togglePomodoroWindow',
+                hotkey: '',
+                // 独立番茄钟窗口获得焦点时，同一快捷键仍能隐藏窗口。
+                globalCallback: togglePomodoroWindow,
+                callback: togglePomodoroWindow
+            });
+        }
+
         // 快捷键：打开日历视图
         this.addCommand({
             langKey: "shortcutOpenCalendarView",
