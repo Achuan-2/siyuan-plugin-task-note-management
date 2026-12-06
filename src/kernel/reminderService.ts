@@ -12,6 +12,7 @@ import { sendKernelEmail, normalizeEmailSettings, SMTP_EMAIL_DUE_METHOD, type Em
 import { generateRepeatInstances, getRepeatInstanceOriginalKey, getRepeatInstanceState } from '../components/dataManager/repeatUtils';
 import { getLocalDateString, getLogicalDateString, getLocalTimeString, setDayStartTime, setSingleDateDefaultRole } from '../utils/dateUtils';
 import { shouldSkipReminderOnDate, type HolidayData } from '../utils/reminderSkipDate';
+import { getTimedTaskAdvanceReminderI18nKey } from '../utils/timedTaskAdvanceReminder';
 import { shouldTreatStartDateOnlyAsOverdue } from '../utils/startDateOverdue';
 import { getHabitReminderTimesForDate, hasHabitPomodoroGoal, isHabitActiveOnDate, shouldCheckInOnDate, isHabitCompletedOnDate } from '../utils/habitUtils';
 import { buildLinkedHabitPomodoroData, getLinkedTaskPomodoroStatsByDate } from '../utils/linkedHabitPomodoro';
@@ -295,16 +296,21 @@ export class KernelReminderService {
                 if (draft) notifications[key] = draft;
                 draft = undefined;
             },
-            showTimeReminder: async (reminder, field = 'time', triggeredTime) => {
+            showTimeReminder: async (reminder, field = 'time', triggeredTime, advancePreset) => {
                 const rawTime = field === 'reminderTimes' ? triggeredTime : reminder.time;
                 const displayTime = rawTime?.split(/[T ]/).pop()?.slice(0, 5) || '';
-                const timeNote = reminder.reminderTimes?.find((item: any) => typeof item === 'object' && item.time === rawTime)?.note;
+                const advanceLabel = field === 'advance' && advancePreset
+                    ? this.translate(getTimedTaskAdvanceReminderI18nKey(advancePreset) || '')
+                    : '';
+                const timeNote = field === 'advance'
+                    ? advanceLabel
+                    : reminder.reminderTimes?.find((item: any) => typeof item === 'object' && item.time === rawTime)?.note;
                 draft = {
                     title: `⏰ ${this.translate('timeReminderNotification')}`,
                     message: `${displayTime ? displayTime + ' ' : ''}${reminder.title || this.translate('unnamedNote')}${timeNote ? `（${timeNote}）` : ''}`,
                     event: 'time-reminder', reminderInfo: { ...buildWebhookReminderInfo(reminder),
                         instanceId: reminder.instanceId, time: displayTime, isAllDay: false, isOverdue: false,
-                        _triggerField: field, notificationKind: 'task' }, createdAt: timestamp
+                        _triggerField: field, ...(advancePreset ? { advancePreset, advanceLabel } : {}), notificationKind: 'task' }, createdAt: timestamp
                 };
             }
         }, key => this.translate(key));

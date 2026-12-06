@@ -7,6 +7,11 @@ const load = createKernelLoader();
 const { KernelReminderService, WEBHOOK_STATE_FILE } = load('src/kernel/reminderService.ts');
 const { FrontendReminderService } = load('src/services/FrontendReminderService.ts');
 const { buildReminderSchedule } = load('src/services/ReminderSchedule.ts');
+const {
+    computeTimedTaskAdvanceOccurrences,
+    getTimedTaskAdvanceLookAheadDays,
+    normalizeTimedTaskAdvanceReminders,
+} = load('src/utils/timedTaskAdvanceReminder.ts');
 
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value));
 const flush = async () => { for (let i = 0; i < 200; i++) await Promise.resolve(); };
@@ -114,8 +119,19 @@ test('移动端通知计划包含滴答提醒，移除远端提醒后重建并�
     const calls = [];
     const { withSubscribedReminderTimes } = load('src/components/dataManager/repeatUtils.ts');
     const { getLogicalDateString } = load('src/utils/dateUtils.ts');
-    const MobileHost = new Function('getAllReminders', 'withSubscribedReminderTimes', 'getLogicalDateString', `${compiled}; return MobileHost;`)(
-        async () => tasks, withSubscribedReminderTimes, getLogicalDateString,
+    const MobileHost = new Function(
+        'getAllReminders',
+        'withSubscribedReminderTimes',
+        'getLogicalDateString',
+        'computeTimedTaskAdvanceOccurrences',
+        'getTimedTaskAdvanceLookAheadDays',
+        `${compiled}; return MobileHost;`
+    )(
+        async () => tasks,
+        withSubscribedReminderTimes,
+        getLogicalDateString,
+        computeTimedTaskAdvanceOccurrences,
+        getTimedTaskAdvanceLookAheadDays,
     );
     const host = Object.assign(new MobileHost(), {
         habitDataCache: {}, getLinkedTaskPomodoroStatsSnapshot: () => new Map(),
@@ -320,4 +336,170 @@ test('卸载前端后不会响应事件，已领取且尚未展示的事件会�
     assert.equal(front.shown.length, 0);
     assert.equal(await f.service.claimFrontendEvent(events[0].key, 'another-window'), true);
     assert.equal([...f.broadcasts].filter(item => item.method === 'reminder-due').length, 1);
+});
+
+test('时间段任务全局提前提醒：支持多选预设规范化与 9 个偏移时间计算', () => {
+    const normalized = normalizeTimedTaskAdvanceReminders(['1w', '15m', 'invalid', '5m', '15m', '3d', '2h', '1h', '30m', '2d', '1d']);
+    assert.deepEqual(normalized, ['5m', '15m', '30m', '1h', '2h', '1d', '2d', '3d', '1w']);
+
+    const occurrences = computeTimedTaskAdvanceOccurrences('2026-10-15', '00:10', {
+        timedTaskAdvanceReminders: normalized,
+    });
+    assert.deepEqual(
+        occurrences.map(item => [item.preset, item.dateTime]),
+        [
+            ['5m', '2026-10-15T00:05'],
+            ['15m', '2026-10-14T23:55'],
+            ['30m', '2026-10-14T23:40'],
+            ['1h', '2026-10-14T23:10'],
+            ['2h', '2026-10-14T22:10'],
+            ['1d', '2026-10-14T00:10'],
+            ['2d', '2026-10-13T00:10'],
+            ['3d', '2026-10-12T00:10'],
+            ['1w', '2026-10-08T00:10'],
+        ]
+    );
+    assert.equal(getTimedTaskAdvanceLookAheadDays({ timedTaskAdvanceReminders: ['5m'] }), 1);
+    assert.equal(getTimedTaskAdvanceLookAheadDays({ timedTaskAdvanceReminders: ['3d'] }), 3);
+    assert.equal(getTimedTaskAdvanceLookAheadDays({ timedTaskAdvanceReminders: ['1w'] }), 7);
+});
+
+test('时间段任务全局提前提醒进入内核计划与通知，排除全天与滴答任务并避免重复触发', async t => {
+    const settings = {
+        reminderWebhookEnabled: false,
+        todayStartTime: '03:00',
+        dailyNotificationEnabled: false,
+        timedTaskAdvanceReminders: ['15m', '1h', '1d', '1w'],
+    };
+    const tasks = {
+        todayTimed: { id: 'todayTimed', title: '评审会', date: '2026-10-08', time: '09:45', endTime: '10:30', completed: false },
+        nextWeekTimed: { id: 'nextWeekTimed', title: '发布日', date: '2026-10-15', time: '09:30', completed: false },
+        dedupManual: {
+            id: 'dedupManual',
+            title: '手动已有提醒',
+            date: '2026-10-08',
+            time: '09:45',
+            reminderTimes: [{ time: '2026-10-08T09:30', note: '自定义备注' }],
+            completed: false,
+        },
+        allDay: { id: 'allDay', title: '全天事项', date: '2026-10-08', completed: false },
+        didaSilent: { id: 'didaSilent', title: '滴答静默', date: '2026-10-08', time: '09:45', didaReminderTimes: [], completed: false },
+    };
+    const f = fixture(t, { 'reminder-settings.json': settings, 'reminder.json': tasks });
+
+    const schedule = await buildReminderSchedule(tasks, {}, settings, {}, at());
+    // todayTimed: 08:45 (1h), 09:30 (15m), 09:45 (on-time); nextWeekTimed: 09:30 (1w)
+    assert.deepEqual([...schedule.times].sort(), ['08:45', '09:30', '09:45']);
+
+    const { events } = await f.service.getFrontendEvents();
+    const byId = new Map(events.map(event => [event.reminderInfo.id, event]));
+    assert.deepEqual([...byId.keys()].sort(), ['dedupManual', 'nextWeekTimed', 'todayTimed']);
+
+    const todayEvent = byId.get('todayTimed');
+    assert.equal(todayEvent.reminderInfo._triggerField, 'advance');
+    assert.equal(todayEvent.reminderInfo.advancePreset, '15m');
+    assert.equal(todayEvent.reminderInfo.time, '09:45');
+    assert.equal(todayEvent.message, '09:45 评审会（15分钟前）');
+
+    const weekEvent = byId.get('nextWeekTimed');
+    assert.equal(weekEvent.reminderInfo._triggerField, 'advance');
+    assert.equal(weekEvent.reminderInfo.advancePreset, '1w');
+    assert.equal(weekEvent.reminderInfo.date, '2026-10-15');
+    assert.equal(weekEvent.message, '09:30 发布日（1周前）');
+
+    // 手动 reminderTimes 与全局 15m 命中同一分钟时，只触发一次手动提醒，不重复推送
+    const dedupEvent = byId.get('dedupManual');
+    assert.equal(dedupEvent.reminderInfo._triggerField, 'reminderTimes');
+    assert.equal(dedupEvent.message, '09:30 手动已有提醒（自定义备注）');
+});
+
+test('重复时间段任务支持跨天与 1 周提前提醒，且不会误触发未来实例正点或跳过日实例', async t => {
+    const settings = {
+        reminderWebhookEnabled: false,
+        todayStartTime: '03:00',
+        dailyNotificationEnabled: false,
+        reminderSkipWeekendMode: 'saturdaySunday',
+        timedTaskAdvanceReminders: ['1d', '1w'],
+    };
+    const tasks = {
+        weekly: {
+            id: 'weekly',
+            title: '每周例会',
+            date: '2026-10-15',
+            time: '09:30',
+            repeat: { enabled: true, type: 'weekly', interval: 1, weekDays: [4], endType: 'never' },
+        },
+        // 2026-10-09 (周五) 不会触发，因为 2026-10-10 (周六) 实例被跳过周末规则忽略；同时 2026-10-08 不应误触发 10-09 的正点
+        dailySkipWeekend: {
+            id: 'dailySkipWeekend',
+            title: '工作日站会',
+            date: '2026-10-10',
+            time: '09:30',
+            repeat: { enabled: true, type: 'daily', interval: 1, endType: 'never' },
+        },
+        // 2026-10-08 09:30 检查 2026-10-09 09:30 的 1d 提前提醒，且不应把 2026-10-09 当作今天正点触发
+        tomorrowOnly: {
+            id: 'tomorrowOnly',
+            title: '次日会议',
+            date: '2026-10-09',
+            time: '09:30',
+            repeat: { enabled: true, type: 'weekly', interval: 1, weekDays: [5], endType: 'never' },
+        },
+    };
+    const f = fixture(t, { 'reminder-settings.json': settings, 'reminder.json': tasks });
+
+    const { events } = await f.service.getFrontendEvents();
+    const summary = events.map(event => [event.reminderInfo.instanceId, event.reminderInfo._triggerField, event.reminderInfo.advancePreset]).sort();
+    assert.deepEqual(summary, [
+        ['dailySkipWeekend_2026-10-15', 'advance', '1w'],
+        ['tomorrowOnly_2026-10-09', 'advance', '1d'],
+        ['weekly_2026-10-15', 'advance', '1w'],
+    ]);
+
+    // 切到周五 2026-10-09 09:30：周六 2026-10-10 的 dailySkipWeekend 实例被跳过，不应在周五触发 1d 提前提醒
+    await f.service.check(new Date('2026-10-09T09:30:10'));
+    const fridayEvents = (await f.service.getFrontendEvents(new Date('2026-10-09T09:30:10'))).events;
+    assert.equal(fridayEvents.some(event => event.reminderInfo.originalId === 'dailySkipWeekend' && event.reminderInfo.instanceId === 'dailySkipWeekend_2026-10-10'), false);
+});
+
+test('移动端通知计划包含时间段任务的全局提前提醒时间点', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: at().getTime() });
+    const sourcePath = require.resolve('../src/index.ts');
+    const source = ts.createSourceFile(sourcePath, fs.readFileSync(sourcePath, 'utf8'), ts.ScriptTarget.Latest, true);
+    const pluginClass = source.statements.find(node => ts.isClassDeclaration(node) && node.name.text === 'ReminderPlugin');
+    const names = ['buildMobileNotificationPlan', 'calculateAllNotificationTimes', 'extractDateAndTime', 'getRepeatNotificationScanDays'];
+    const methods = pluginClass.members.filter(node => names.includes(node.name?.getText(source))).map(node => node.getText(source));
+    const compiled = ts.transpileModule(`class MobileHost { ${methods.join('\n')} }`, {
+        compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText;
+    const { withSubscribedReminderTimes } = load('src/components/dataManager/repeatUtils.ts');
+    const { getLogicalDateString } = load('src/utils/dateUtils.ts');
+    const MobileHost = new Function(
+        'withSubscribedReminderTimes',
+        'getLogicalDateString',
+        'computeTimedTaskAdvanceOccurrences',
+        'getTimedTaskAdvanceLookAheadDays',
+        `${compiled}; return MobileHost;`
+    )(
+        withSubscribedReminderTimes,
+        getLogicalDateString,
+        computeTimedTaskAdvanceOccurrences,
+        getTimedTaskAdvanceLookAheadDays,
+    );
+    const host = Object.assign(new MobileHost(), {
+        settings: { timedTaskAdvanceReminders: ['15m', '1d'] },
+        getReminderSkipHolidayDataSnapshot: () => ({}),
+        canReminderNotifyOnDate: () => true,
+    });
+    const plan = host.buildMobileNotificationPlan([
+        { id: 'timed', date: '2026-10-09', time: '10:00', endTime: '11:00' },
+        { id: 'allDay', date: '2026-10-09' },
+    ], 7);
+    assert.deepEqual(plan, {
+        timed: [
+            new Date('2026-10-08T10:00').toISOString(),
+            new Date('2026-10-09T09:45').toISOString(),
+            new Date('2026-10-09T10:00').toISOString(),
+        ],
+    });
 });

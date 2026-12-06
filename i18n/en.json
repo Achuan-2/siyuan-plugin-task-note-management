@@ -3014,5 +3014,16 @@
     "cannotSetSelfAsParent": "Cannot set a task as its own parent",
     "cannotSetDescendantAsParent": "Cannot set a subtask of this task as its parent",
     "subscribedTaskCannotBeParent": "Subscribed tasks cannot be set as a parent task",
-    "createSubscribedSubtaskAtSource": "Create subtasks in the source app, then sync the subscription."
+    "createSubscribedSubtaskAtSource": "Create subtasks in the source app, then sync the subscription.",
+    "timedTaskAdvanceReminders": "Global advance reminders for timed tasks",
+    "timedTaskAdvanceRemindersDesc": "Automatically add advance reminders before the start time of timed tasks (multiple selections allowed; leave empty to notify only at start time). Tasks synced with TickTick reminder schedules are excluded.",
+    "advanceReminder5m": "5 minutes before",
+    "advanceReminder15m": "15 minutes before",
+    "advanceReminder30m": "30 minutes before",
+    "advanceReminder1h": "1 hour before",
+    "advanceReminder2h": "2 hours before",
+    "advanceReminder1d": "1 day before",
+    "advanceReminder2d": "2 days before",
+    "advanceReminder3d": "3 days before",
+    "advanceReminder1w": "1 week before"
 }

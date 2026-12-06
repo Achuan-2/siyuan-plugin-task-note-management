@@ -90,6 +90,12 @@ import {
 import { ChangelogUtils } from "./utils/changelogNotify";
 import { createPomodoroStartSubmenu as createSharedPomodoroStartSubmenu } from "./utils/pomodoroPresets";
 import { normalizeReminderSkipWeekendMode, shouldSkipReminderOnDate, type HolidayData } from "./utils/reminderSkipDate";
+import {
+    computeTimedTaskAdvanceOccurrences,
+    getTimedTaskAdvanceLookAheadDays,
+    normalizeTimedTaskAdvanceReminders,
+    type TimedTaskAdvanceReminderPreset,
+} from "./utils/timedTaskAdvanceReminder";
 import { DEFAULT_HABIT_MEMO_SYNC_TEMPLATE } from "./utils/habitMemoTemplate";
 import { getDatabaseSelectedIds, readDatabaseTaskSources, buildDatabasePomodoroReminder, type DatabaseMenuContext } from "./utils/databaseTaskSource";
 import { getTaskListSortTargets, sortTaskLists } from "./utils/taskListSort";
@@ -321,6 +327,7 @@ export const DEFAULT_SETTINGS = {
     reminderSystemNotification: true, // 新增：事件到期提醒系统弹窗
     reminderSkipWeekendMode: 'none', // 任务提醒跳过周末模式：none | saturdaySunday | saturday | sunday
     reminderSkipHolidays: false, // 任务提醒是否跳过节假日
+    timedTaskAdvanceReminders: [] as TimedTaskAdvanceReminderPreset[], // 时间段任务全局提前提醒
     checkboxActionForSpanningAndDessert: 'global', // 跨天/每日可做任务复选框行为：'global'=整体完成 | 'today'=今日已完成
     showInternalNotification: false, // 新增：是否显示内部通知框
     reminderWebhookEnabled: false, // 是否启用 Webhook 通知
@@ -2247,6 +2254,7 @@ export default class ReminderPlugin extends Plugin {
             settings.reminderSkipWeekendMode = rawWeekendMode ||
                 normalizeReminderSkipWeekendMode(data.reminderSkipWeekends) ||
                 'none';
+            settings.timedTaskAdvanceReminders = normalizeTimedTaskAdvanceReminders(data.timedTaskAdvanceReminders);
 
             // 确保 weekStartDay 在加载后是数字（可能以字符串形式保存）
         if (typeof settings.weekStartDay === 'string') {
@@ -2377,7 +2385,11 @@ export default class ReminderPlugin extends Plugin {
     public async saveSettings(settings: any): Promise<void> {
         const oldGlobalEnabled = this.settings?.enableGlobalTaskListAutoSort === true;
         const oldDirection = this.settings?.taskListSortMenuMode === 'top' ? 'top' : 'bottom';
+        const oldAdvanceReminders = JSON.stringify(normalizeTimedTaskAdvanceReminders(this.settings?.timedTaskAdvanceReminders));
+        const oldSkipWeekendMode = this.settings?.reminderSkipWeekendMode;
+        const oldSkipHolidays = this.settings?.reminderSkipHolidays === true;
         settings.taskListSortMenuMode = settings.taskListSortMenuMode === 'top' ? 'top' : 'bottom';
+        settings.timedTaskAdvanceReminders = normalizeTimedTaskAdvanceReminders(settings.timedTaskAdvanceReminders);
         await this.saveData(SETTINGS_FILE, settings);
         this.settings = settings;
         if (settings.enableGlobalTaskListAutoSort === true &&
@@ -2386,6 +2398,13 @@ export default class ReminderPlugin extends Plugin {
                 console.error('Failed to initially sort existing task lists:', error);
                 showMessage(i18n('taskListSortFailed'), 5000, 'error');
             });
+        }
+        const reminderRuleChanged =
+            oldAdvanceReminders !== JSON.stringify(settings.timedTaskAdvanceReminders) ||
+            oldSkipWeekendMode !== settings.reminderSkipWeekendMode ||
+            oldSkipHolidays !== (settings.reminderSkipHolidays === true);
+        if (this.isInMobileApp && reminderRuleChanged) {
+            void this.queueMobileNotificationRebuild();
         }
         void this.kernel.rpc.call['refresh-reminder-schedule']().catch(() => {});
     }
@@ -5768,6 +5787,23 @@ export default class ReminderPlugin extends Plugin {
                 }
             }
         }
+        const advanceByDateTime: Record<string, { label: string; taskTime: string }> = {};
+        const advanceByTimeOnly: Record<string, { label: string; taskTime: string }> = {};
+        if (!isHabit && !Array.isArray(reminder.didaReminderTimes) && reminder.time) {
+            const normalizedTaskTime = this.extractDateAndTime(reminder.time).time;
+            const anchorDate = reminder.date || reminder.endDate;
+            if (normalizedTaskTime && anchorDate) {
+                const occurrences = computeTimedTaskAdvanceOccurrences(anchorDate, normalizedTaskTime, this.settings);
+                for (const occ of occurrences) {
+                    const label = i18n(occ.i18nKey);
+                    if (!reminder.repeat?.enabled) {
+                        advanceByDateTime[occ.dateTime] = { label, taskTime: normalizedTaskTime };
+                    } else if (occ.time !== normalizedTaskTime) {
+                        advanceByTimeOnly[occ.time] = { label, taskTime: normalizedTaskTime };
+                    }
+                }
+            }
+        }
 
         const notificationIds: number[] = [];
         for (const iso of (isoTimes || [])) {
@@ -5783,8 +5819,13 @@ export default class ReminderPlugin extends Plugin {
                 const minutes = scheduledTime.getMinutes().toString().padStart(2, '0');
                 const datePart = getLocalDateString(scheduledTime);
                 const timePart = `${hours}:${minutes}`;
-                const note = noteByDateTime[`${datePart}T${timePart}`] || noteByTimeOnly[timePart] || '';
-                let message = `${hours}:${minutes} ${reminder.title || i18n("unnamedNote")}`;
+                const customNote = noteByDateTime[`${datePart}T${timePart}`] || noteByTimeOnly[timePart] || '';
+                const advanceInfo = !customNote
+                    ? (advanceByDateTime[`${datePart}T${timePart}`] || advanceByTimeOnly[timePart])
+                    : undefined;
+                const displayTime = advanceInfo ? advanceInfo.taskTime : timePart;
+                const note = customNote || advanceInfo?.label || '';
+                let message = `${displayTime} ${reminder.title || i18n("unnamedNote")}`;
                 if (note) {
                     message += ` (${note})`;
                 }
@@ -5868,7 +5909,15 @@ export default class ReminderPlugin extends Plugin {
         const limitDate = daysLimit > 0 ? new Date(now.getTime() + daysLimit * 24 * 60 * 60 * 1000) : null;
 
         if (reminder?.repeat?.enabled && reminder?.date) {
-            const repeatWindow = getRelativeReminderWindow(reminder.reminderTimes, reminder.date, reminder.endDate);
+            const relativeWindow = getRelativeReminderWindow(reminder.reminderTimes, reminder.date, reminder.endDate);
+            const hasTimedInstance = !!reminder.time || Object.values(reminder.repeat?.instances || {}).some((s: any) => s && !s.deleted && !!s.time);
+            const advanceLookAheadDays = (!hasDidaReminderSchedule && hasTimedInstance)
+                ? getTimedTaskAdvanceLookAheadDays(this.settings)
+                : 0;
+            const repeatWindow = {
+                lookBackDays: relativeWindow.lookBackDays,
+                lookAheadDays: Math.max(relativeWindow.lookAheadDays, advanceLookAheadDays)
+            };
             const scanDays = this.getRepeatNotificationScanDays(reminder, daysLimit);
             const scanEndDate = addDaysToDate(today, scanDays);
             const instanceStartDate = addDaysToDate(today, -repeatWindow.lookBackDays);
@@ -5887,6 +5936,11 @@ export default class ReminderPlugin extends Plugin {
                 const instanceTimes: string[] = [];
                 if (!hasDidaReminderSchedule && instance.time) {
                     instanceTimes.push(instance.time);
+                    if (instance.date && this.canReminderNotifyOnDate(instance, instance.date, holidayData)) {
+                        for (const occ of computeTimedTaskAdvanceOccurrences(instance.date, instance.time, this.settings)) {
+                            instanceTimes.push(occ.dateTime);
+                        }
+                    }
                 }
                 if (instance.reminderTimes && Array.isArray(instance.reminderTimes)) {
                     for (const rt of instance.reminderTimes) {
@@ -5984,6 +6038,13 @@ export default class ReminderPlugin extends Plugin {
         const entries: Array<{ time: string; everyDay: boolean; overrides?: any }> = [];
         if (!hasDidaReminderSchedule && reminder.time) {
             entries.push({ time: reminder.time, everyDay: isCrossDay });
+            const advanceAnchorDate = reminder.date || reminder.endDate;
+            const skipCrossDayAdvance = isCrossDay && reminder.dailyCompletions?.[advanceAnchorDate] === true;
+            if (advanceAnchorDate && !skipCrossDayAdvance && this.canReminderNotifyOnDate(reminder, advanceAnchorDate, holidayData)) {
+                for (const occ of computeTimedTaskAdvanceOccurrences(advanceAnchorDate, reminder.time, this.settings)) {
+                    entries.push({ time: occ.dateTime, everyDay: false });
+                }
+            }
         }
         if (reminder.reminderTimes && Array.isArray(reminder.reminderTimes)) {
             for (const rt of reminder.reminderTimes) {

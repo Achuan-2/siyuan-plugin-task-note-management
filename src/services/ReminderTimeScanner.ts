@@ -1,13 +1,23 @@
 import { generateRepeatInstances, resolveRepeatReminderTimes, addDaysToDate, getDaysDifference, getRelativeReminderWindow, withSubscribedReminderTimes } from "../components/dataManager/repeatUtils";
 import { isOpenEndedStartDateTask } from "../utils/startDateOverdue";
 import { shouldSkipReminderOnDate, type HolidayData } from "../utils/reminderSkipDate";
+import {
+    computeTimedTaskAdvanceOccurrences,
+    getTimedTaskAdvanceLookAheadDays,
+    type TimedTaskAdvanceReminderPreset,
+} from "../utils/timedTaskAdvanceReminder";
 
 export interface ReminderTimeScannerHost {
     settings: any;
     notifiedReminders: Map<string, boolean>;
     hasReminderNotified(key: string): Promise<boolean>;
     markReminderNotified(key: string): Promise<void>;
-    showTimeReminder(reminder: any, triggerField?: 'time' | 'reminderTimes', triggeredTime?: string): Promise<void>;
+    showTimeReminder(
+        reminder: any,
+        triggerField?: 'time' | 'reminderTimes' | 'advance',
+        triggeredTime?: string,
+        advancePreset?: TimedTaskAdvanceReminderPreset
+    ): Promise<void>;
 }
 
 /** 由内核统一判断到期规则，供生成调度计划和实际提醒事件使用。 */
@@ -16,6 +26,62 @@ export class ReminderTimeScanner {
 
     private canReminderNotifyOnDate(reminder: any, date: string, holidayData: HolidayData): boolean {
         return !shouldSkipReminderOnDate(reminder, date, this.host.settings, holidayData);
+    }
+
+    private hasTimedTaskTime(reminder: any): boolean {
+        if (reminder?.time) return true;
+        const instStates = reminder?.repeat?.instances;
+        if (!instStates || typeof instStates !== 'object') return false;
+        return Object.values(instStates).some((state: any) => state && !state.deleted && !!state.time);
+    }
+
+    private normalizeClock(value?: string): string | null {
+        const { time } = this.extractDateAndTime(value);
+        if (!time) return null;
+        const parts = time.split(':');
+        if (parts.length < 2) return null;
+        return `${parts[0].padStart(2, '0')}:${parts[1].padStart(2, '0')}`;
+    }
+
+    private async triggerTimedTaskAdvanceReminders(
+        target: any,
+        anchorDate: string | undefined,
+        targetId: string,
+        today: string,
+        currentTime: string | null,
+        holidayData: HolidayData,
+        explicitTodayTimes: Set<string>
+    ): Promise<void> {
+        if (!target?.time || !anchorDate) return;
+        if (!this.canReminderNotifyOnDate(target, anchorDate, holidayData)) return;
+
+        const occurrences = computeTimedTaskAdvanceOccurrences(anchorDate, target.time, this.host.settings);
+        if (occurrences.length === 0) return;
+
+        const currentNum = currentTime === null ? null : this.timeStringToNumber(currentTime);
+        for (const occ of occurrences) {
+            if (occ.date !== today) continue;
+            if (explicitTodayTimes.has(occ.time)) continue;
+
+            const reminderNum = this.timeStringToNumber(occ.dateTime);
+            const notifyKey = `${targetId}_${today}_${occ.dateTime}_advance_${occ.preset}`;
+            if (!this.host.notifiedReminders.has(notifyKey) && (currentNum === null || currentNum === reminderNum)) {
+                if (await this.host.hasReminderNotified(notifyKey)) {
+                    this.host.notifiedReminders.set(notifyKey, true);
+                } else {
+                    console.debug('checkTimeReminders - triggering advance reminder', {
+                        id: targetId,
+                        date: anchorDate,
+                        time: target.time,
+                        preset: occ.preset,
+                        triggerTime: occ.dateTime,
+                    });
+                    await this.host.showTimeReminder(target, 'advance', occ.dateTime, occ.preset);
+                    this.host.notifiedReminders.set(notifyKey, true);
+                    await this.host.markReminderNotified(notifyKey);
+                }
+            }
+        }
     }
 
     /** null 表示生成当天计划，使用相同规则收集所有到期时间，不触发真实通知。 */
@@ -60,8 +126,12 @@ export class ReminderTimeScanner {
                         inDateRange = today === singleDate;
                     }
 
+                    const explicitTodayTimes = new Set<string>();
+
                     // 检查 time 提醒
                     if (!hasDidaReminderSchedule && reminderObj.time && inDateRange) {
+                        const normalizedTime = this.normalizeClock(reminderObj.time);
+                        if (normalizedTime) explicitTodayTimes.add(normalizedTime);
                         const notifyKey = `${reminderObj.id}_${today}_${reminderObj.time}_time`;
                         if (!this.host.notifiedReminders.has(notifyKey) && this.shouldNotifyNow(reminderObj, today, currentTime, 'time')) {
                             // 二次检查持久化记录，防止多窗口并发
@@ -93,6 +163,8 @@ export class ReminderTimeScanner {
                             }
 
                             if (shouldCheck) {
+                                const normalizedRt = this.normalizeClock(rt);
+                                if (normalizedRt) explicitTodayTimes.add(normalizedRt);
                                 const notifyKey = `${reminderObj.id}_${today}_${rt}_reminderTimes`;
                                 const currentNum = currentTime === null ? null : this.timeStringToNumber(currentTime);
                                 const reminderNum = this.timeStringToNumber(rt);
@@ -112,11 +184,33 @@ export class ReminderTimeScanner {
                             }
                         }
                     }
+
+                    // 检查时间段任务全局提前提醒
+                    if (!hasDidaReminderSchedule && reminderObj.time) {
+                        const anchorDate = reminderObj.date || reminderObj.endDate;
+                        const skipAdvanceForCompletedCrossDay = checkIsCrossDay && reminderObj.dailyCompletions?.[anchorDate] === true;
+                        if (anchorDate && !skipAdvanceForCompletedCrossDay) {
+                            await this.triggerTimedTaskAdvanceReminders(
+                                reminderObj,
+                                anchorDate,
+                                reminderObj.id,
+                                today,
+                                currentTime,
+                                holidayData,
+                                explicitTodayTimes
+                            );
+                        }
+                    }
                 } else {
                     // 处理重复提醒
-                    const { lookBackDays, lookAheadDays } = getRelativeReminderWindow(
+                    const relativeWindow = getRelativeReminderWindow(
                         reminderObj.didaReminderTimes, reminderObj.date, reminderObj.endDate,
                     );
+                    const advanceLookAheadDays = (!hasDidaReminderSchedule && this.hasTimedTaskTime(reminderObj))
+                        ? getTimedTaskAdvanceLookAheadDays(this.host.settings)
+                        : 0;
+                    const lookBackDays = relativeWindow.lookBackDays;
+                    const lookAheadDays = Math.max(relativeWindow.lookAheadDays, advanceLookAheadDays);
                     const instancesStart = lookBackDays ? addDaysToDate(today, -lookBackDays) : today;
                     const instancesEnd = lookAheadDays ? addDaysToDate(today, lookAheadDays) : today;
                     let instances = generateRepeatInstances(reminderObj, instancesStart, instancesEnd, Math.max(100, lookBackDays + lookAheadDays + 1), {
@@ -124,16 +218,16 @@ export class ReminderTimeScanner {
                         holidayData
                     });
 
-                    // 额外处理：如果存在 repeat.instances，将那些被修改后日期为今天的实例也加入检查。
-                    // 情形：原始实例键（例如 2025-12-01）被修改为另一个日期（例如 2025-12-05），当今天为 2025-12-05 时
-                    // generateRepeatInstances 可能不会基于原始键生成该实例，因此需要显式加入被移动到今天的实例。
+                    // 额外处理：如果存在 repeat.instances，将那些被修改后日期落在扫描窗口内的实例也加入检查。
+                    // 情形：原始实例键（例如 2025-12-01）被修改为另一个日期（例如 2025-12-05），当目标日期在扫描范围内时
+                    // generateRepeatInstances 可能不会基于原始键生成该实例，因此需要显式加入被移动的实例。
                     try {
                         const instStates = reminderObj.repeat?.instances || {};
                         for (const [origKey, state] of Object.entries(instStates)) {
                             try {
                                 if (!state || typeof state !== 'object') continue;
                                 const stateObj = state as any;
-                                if (stateObj.date !== today) continue; // 只关心被改到今天的实例
+                                if (!stateObj.date || stateObj.date < instancesStart || stateObj.date > instancesEnd) continue;
                                 if (stateObj.deleted) continue;
                                 const instanceId = `${reminderObj.id}_${origKey}`;
                                 const exists = instances.some((it: any) => it.instanceId === instanceId);
@@ -192,9 +286,16 @@ export class ReminderTimeScanner {
                             continue;
                         }
 
+                        const instStartDate = instance.date;
+                        const instEndDate = instance.endDate || instStartDate;
+                        const isInstanceDueToday = !instStartDate || (instStartDate <= today && today <= instEndDate);
+                        const explicitTodayTimes = new Set<string>();
+
                         // 检查实例是否需要提醒
-                        // 时间提醒
-                        if (!hasDidaReminderSchedule && instance.time) {
+                        // 时间提醒（仅当实例发生日在今天或跨天覆盖今天时触发）
+                        if (!hasDidaReminderSchedule && instance.time && isInstanceDueToday) {
+                            const normalizedTime = this.normalizeClock(instance.time);
+                            if (normalizedTime) explicitTodayTimes.add(normalizedTime);
                             const notifyKey = `${instanceId}_${today}_${instance.time}_time`;
                             if (!this.host.notifiedReminders.has(notifyKey) && this.shouldNotifyNow(instance, today, currentTime, 'time')) {
                                 // 二次检查持久化记录
@@ -216,6 +317,10 @@ export class ReminderTimeScanner {
 
                                 const parsed = this.extractDateAndTime(rt);
                                 if (parsed.date && parsed.date !== today) continue;
+                                if (!parsed.date && !isInstanceDueToday) continue;
+
+                                const normalizedRt = this.normalizeClock(rt);
+                                if (normalizedRt) explicitTodayTimes.add(normalizedRt);
 
                                 const currentNum = currentTime === null ? null : this.timeStringToNumber(currentTime);
                                 const reminderNum = this.timeStringToNumber(rt);
@@ -234,6 +339,19 @@ export class ReminderTimeScanner {
                                     }
                                 }
                             }
+                        }
+
+                        // 时间段任务全局提前提醒
+                        if (!hasDidaReminderSchedule && instance.time && instance.date) {
+                            await this.triggerTimedTaskAdvanceReminders(
+                                instance,
+                                instance.date,
+                                instanceId,
+                                today,
+                                currentTime,
+                                holidayData,
+                                explicitTodayTimes
+                            );
                         }
                     }
 

@@ -18,6 +18,7 @@ interface ReminderInfo {
     date: string;
     endDate?: string;
     isAllDay?: boolean;
+    advanceLabel?: string;
 }
 
 export class NotificationDialog {
@@ -69,7 +70,7 @@ export class NotificationDialog {
 
     private createSingleReminderContent() {
         const reminder = this.reminderInfo as ReminderInfo;
-        const { title, note, priority, categoryName, categoryColor, categoryIcon, time, date, endDate, isAllDay } = reminder;
+        const { title, note, priority, categoryName, categoryColor, categoryIcon, time, date, endDate, isAllDay, advanceLabel } = reminder;
 
         const priorityClass = priority !== 'none' ? `priority-${priority}` : '';
 
@@ -87,6 +88,9 @@ export class NotificationDialog {
             timeDisplay = endDate && endDate !== date ?
                 `${date} → ${endDate}` :
                 `${date}`;
+        }
+        if (advanceLabel) {
+            timeDisplay = timeDisplay ? `${timeDisplay} · ${this.escapeHtml(advanceLabel)}` : this.escapeHtml(advanceLabel);
         }
 
         // 构建分类显示

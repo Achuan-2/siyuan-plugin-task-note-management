@@ -32,6 +32,21 @@
     function changed() {
         dispatch('changed', { key: key, value: value });
     }
+
+    function toggleMultiSelectOption(optionKey: string) {
+        if (disabled) return;
+        const current = Array.isArray(value) ? value.map(String) : [];
+        const selected = new Set(current);
+        if (selected.has(optionKey)) {
+            selected.delete(optionKey);
+        } else {
+            selected.add(optionKey);
+        }
+        const orderedKeys = Object.keys(options);
+        const nextValues = orderedKeys.filter(k => selected.has(k));
+        value = nextValues;
+        dispatch('changed', { key: key, value: nextValues });
+    }
 </script>
 
 {#if type === 'checkbox'}
@@ -149,6 +164,30 @@
             <option {value}>{text}</option>
         {/each}
     </select>
+{:else if type === 'multiselect'}
+    <!-- Multi-select option chips -->
+    <div class="form-multiselect" id={key} role="group" {style}>
+        {#each Object.entries(options) as [optKey, text]}
+            {@const isSelected = Array.isArray(value) && value.map(String).includes(optKey)}
+            <button
+                type="button"
+                class="form-multiselect__option"
+                class:form-multiselect__option--selected={isSelected}
+                aria-pressed={isSelected}
+                {disabled}
+                on:click={() => toggleMultiSelectOption(optKey)}
+            >
+                <span class="form-multiselect__check" aria-hidden="true">
+                    {#if isSelected}
+                        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                            <polyline points="3 8.5 6.5 12 13 4.5" />
+                        </svg>
+                    {/if}
+                </span>
+                <span>{text}</span>
+            </button>
+        {/each}
+    </div>
 {:else if type == 'slider'}
     <!-- Slider -->
     <div class="b3-tooltips b3-tooltips__n" aria-label={value}>
@@ -166,3 +205,67 @@
         />
     </div>
 {/if}
+
+<style lang="scss">
+    .form-multiselect {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .form-multiselect__option {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 11px;
+        border-radius: 6px;
+        border: 1px solid var(--b3-border-color);
+        background: var(--b3-theme-background);
+        color: var(--b3-theme-on-surface);
+        font-size: 12.5px;
+        line-height: 1.4;
+        cursor: pointer;
+        user-select: none;
+        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+
+        &:hover:not(:disabled) {
+            border-color: color-mix(in srgb, var(--b3-theme-primary) 55%, var(--b3-border-color));
+            background: color-mix(in srgb, var(--b3-theme-primary) 6%, var(--b3-theme-background));
+        }
+
+        &:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        &--selected {
+            border-color: var(--b3-theme-primary);
+            background: color-mix(in srgb, var(--b3-theme-primary) 12%, var(--b3-theme-background));
+            color: var(--b3-theme-primary);
+            font-weight: 500;
+
+            &:hover:not(:disabled) {
+                background: color-mix(in srgb, var(--b3-theme-primary) 18%, var(--b3-theme-background));
+            }
+        }
+    }
+
+    .form-multiselect__check {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 14px;
+        height: 14px;
+        border-radius: 3px;
+        border: 1px solid var(--b3-border-color);
+        background: var(--b3-theme-surface);
+        flex-shrink: 0;
+        transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .form-multiselect__option--selected .form-multiselect__check {
+        border-color: var(--b3-theme-primary);
+        background: var(--b3-theme-primary);
+        color: var(--b3-theme-on-primary, #fff);
+    }
+</style>

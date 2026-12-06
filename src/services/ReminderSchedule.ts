@@ -26,7 +26,7 @@ export async function buildReminderSchedule(tasks: Record<string, any>, habits: 
         settings, notifiedReminders: new Map(), hasReminderNotified: async () => false,
         markReminderNotified: async () => {},
         showTimeReminder: async (reminder, field, triggeredTime) => {
-            add(field === 'reminderTimes' ? triggeredTime : reminder.time);
+            add(field === 'reminderTimes' || field === 'advance' ? triggeredTime : reminder.time);
         }
     }, key => key);
     await scanner.check(tasks, getLocalDateString(now), null, holidays);

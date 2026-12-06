@@ -32,6 +32,10 @@
     import { PomodoroManager } from './components/dataManager/pomodoroManager';
     import { resolveAudioPath, storeAudioFile } from './utils/audioUtils';
     import { getGlobalReminderSkipWeekendMode } from './utils/reminderSkipDate';
+    import {
+        getGlobalTimedTaskAdvanceReminders,
+        normalizeTimedTaskAdvanceReminders,
+    } from './utils/timedTaskAdvanceReminder';
     import VipPanel from './components/vip/VipPanel.svelte';
     import SubscriptionPanel from './components/settings/icsSubscriptionPanel.svelte';
     import HelpPanel from './components/settings/HelpPanel.svelte';
@@ -712,6 +716,25 @@
                             options: {
                                 true: i18n('reminderSkipHolidaysYes') || '跳过节假日',
                                 false: i18n('reminderSkipWeekendNone') || '不跳过',
+                            },
+                        },
+                        {
+                            key: 'timedTaskAdvanceReminders',
+                            value: getGlobalTimedTaskAdvanceReminders(settings),
+                            type: 'multiselect',
+                            direction: 'row',
+                            title: i18n('timedTaskAdvanceReminders'),
+                            description: i18n('timedTaskAdvanceRemindersDesc'),
+                            options: {
+                                '5m': i18n('advanceReminder5m'),
+                                '15m': i18n('advanceReminder15m'),
+                                '30m': i18n('advanceReminder30m'),
+                                '1h': i18n('advanceReminder1h'),
+                                '2h': i18n('advanceReminder2h'),
+                                '1d': i18n('advanceReminder1d'),
+                                '2d': i18n('advanceReminder2d'),
+                                '3d': i18n('advanceReminder3d'),
+                                '1w': i18n('advanceReminder1w'),
                             },
                         },
                     ],
@@ -2390,6 +2413,8 @@
         let newValue = value;
         if (key === 'icsReminderVisibility') {
             newValue = getIcsReminderVisibility({ icsReminderVisibility: value });
+        } else if (key === 'timedTaskAdvanceReminders') {
+            newValue = normalizeTimedTaskAdvanceReminders(value);
         } else if (key === 'weekStartDay' && typeof value === 'string') {
             const parsed = parseInt(value, 10);
             newValue = isNaN(parsed) ? DEFAULT_SETTINGS.weekStartDay : parsed;
@@ -2699,6 +2724,7 @@
                     ...item,
                     value: (() => {
                         if (item.key === 'icsReminderVisibility') return getIcsReminderVisibility(settings);
+                        if (item.key === 'timedTaskAdvanceReminders') return getGlobalTimedTaskAdvanceReminders(settings);
                         const v = settings[item.key] ?? item.value;
                         // If this is a select input, use string representation for UI matching
                         if (item.type === 'select') {

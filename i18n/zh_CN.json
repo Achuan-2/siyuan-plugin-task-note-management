@@ -3014,5 +3014,16 @@
     "cannotSetSelfAsParent": "不能将任务设为自身的父任务",
     "cannotSetDescendantAsParent": "不能将当前任务的子任务设为父任务",
     "subscribedTaskCannotBeParent": "订阅任务不能设为父任务",
-    "createSubscribedSubtaskAtSource": "请在订阅来源中创建子任务，再同步订阅。"
+    "createSubscribedSubtaskAtSource": "请在订阅来源中创建子任务，再同步订阅。",
+    "timedTaskAdvanceReminders": "时间段任务全局提前提醒",
+    "timedTaskAdvanceRemindersDesc": "为设置了具体开始时间的任务统一添加提前提醒，支持多选；不选则仅在开始时间提醒。已同步滴答清单提醒规则的任务除外。",
+    "advanceReminder5m": "5分钟前",
+    "advanceReminder15m": "15分钟前",
+    "advanceReminder30m": "30分钟前",
+    "advanceReminder1h": "1小时前",
+    "advanceReminder2h": "2小时前",
+    "advanceReminder1d": "1天前",
+    "advanceReminder2d": "2天前",
+    "advanceReminder3d": "3天前",
+    "advanceReminder1w": "1周前"
 }
