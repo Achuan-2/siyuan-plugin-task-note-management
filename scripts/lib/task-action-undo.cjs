@@ -23,7 +23,7 @@ module.exports = function loadTaskActionUndo(dependencies) {
             compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
         }).outputText;
         const requireDependency = id => {
-            if (['./taskUndoPatch', './reminderLoadUtils', './taskUndoToast', './taskActionUndo', './taskNoteStorage', './assetCleanupIgnore'].includes(id)) return load(id.slice(2));
+            if (['./taskUndoPatch', './reminderDraft', './reminderLoadUtils', './taskUndoToast', './taskActionUndo', './taskNoteStorage', './assetCleanupIgnore'].includes(id)) return load(id.slice(2));
             if (id === '../components/dataManager/repeatUtils') return repeatExports;
             if (id === './dateUtils') return {};
             if (['siyuan', '../api', '../pluginInstance', './icsSubscription'].includes(id)) return dependencies;
@@ -35,5 +35,5 @@ module.exports = function loadTaskActionUndo(dependencies) {
         );
         return module.exports;
     }
-    return { ...load('taskActionUndo'), ...load('taskUndoPatch'), ...load('taskInstanceActions'), ...repeatExports };
+    return { ...load('taskActionUndo'), ...load('taskUndoPatch'), ...load('reminderDraft'), ...load('taskInstanceActions'), ...repeatExports };
 };

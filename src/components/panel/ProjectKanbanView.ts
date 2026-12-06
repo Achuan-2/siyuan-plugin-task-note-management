@@ -178,6 +178,7 @@ export class ProjectKanbanView {
     private _pendingLoadResolve: (() => void) | null = null;
     // 勾选完成后的延迟移列定时器（用于先展示完成态再移动到已完成列）
     private completionMoveTimers: Map<string, number> = new Map();
+    private completionTabsRenderTimer?: number;
 
     // 用于临时保存滚动状态，避免界面刷新重置滚动条
     private _savedScrollState: {
@@ -10118,7 +10119,12 @@ export class ProjectKanbanView {
 
     public async toggleTaskCompletion(task: any, completed: boolean) {
         // 1. 乐观更新 UI (Optimistic UI Update)
-        const optimisticTask = this.tasks.find(t => t.id === task.id);
+        const optimisticTasks = this.tasks;
+        const optimisticTask = optimisticTasks.find(t => t.id === task.id);
+        // 状态页签只挂载当前状态，其他页签没有可供移动卡片的容器。
+        const refreshTabsFromTasks = completed && !!optimisticTask && !task.isRepeatInstance && !task.isSubscribed
+            && this.kanbanMode === 'custom' && this.getCustomGroupStatusDisplayMode() === 'tabs'
+            && (this.selectedDateFilters.size === 0 || this.selectedDateFilters.has('all'));
         if (optimisticTask) {
             optimisticTask.completed = completed;
             this.syncCustomProgressOnCompletion(optimisticTask, completed);
@@ -10148,7 +10154,7 @@ export class ProjectKanbanView {
             }
 
             // 子任务在父任务树内完成时，应重绘当前父子树，而不是把子任务移动到“已完成”列。
-            const isRenderedChild = optimisticTask.parentId && this.isTaskRenderedInParentTree(optimisticTask.id);
+            const isRenderedChild = !refreshTabsFromTasks && optimisticTask.parentId && this.isTaskRenderedInParentTree(optimisticTask.id);
             // 当不显示已完成子任务时，先保留勾选态展示完成动画，再延迟刷新父子树让其消失
             const useDelayedRefresh = completed && isRenderedChild && !this.showCompletedSubtasks;
 
@@ -10162,6 +10168,7 @@ export class ProjectKanbanView {
                 this.updateTaskElementDOM(task.id, {
                     completed,
                     completedTime: optimisticTask.completedTime,
+                    __deferTabsRender: refreshTabsFromTasks,
                     __deferStatusMoveMs: completed && !useDelayedRefresh ? 300 : 0,
                     __skipStatusMove: useDelayedRefresh
                 });
@@ -10171,6 +10178,7 @@ export class ProjectKanbanView {
                         this.updateTaskElementDOM(childId, {
                             completed: true,
                             completedTime: optimisticTask.completedTime,
+                            __deferTabsRender: refreshTabsFromTasks,
                             __deferStatusMoveMs: useDelayedRefresh ? 0 : 300,
                             __skipStatusMove: useDelayedRefresh
                         });
@@ -10217,7 +10225,7 @@ export class ProjectKanbanView {
                                 this.syncCustomProgressOnCompletion(localChild, true);
                                 localChild.completedTime = reminderData[childId].completedTime;
                             });
-                            if (task.parentId && childIds.length > 0) {
+                            if (!refreshTabsFromTasks && task.parentId && childIds.length > 0) {
                                 if (!this.showCompletedSubtasks) {
                                     // 不显示已完成子任务时，与乐观更新的延迟刷新保持一致，避免打断勾选动画
                                     this.lifecycle.timeout(() => this.refreshTaskTreeAround(task.id), 300);
@@ -10231,6 +10239,15 @@ export class ProjectKanbanView {
                         }
 
                         await undo.save(reminderData);
+
+                        if (refreshTabsFromTasks) {
+                            if (this.tasks === optimisticTasks && !this.isLoading) {
+                                this.scheduleCompletionTabsRender(optimisticTasks);
+                            } else {
+                                // 刷新时若已换过任务快照，重新读取已落盘的状态。
+                                void this.queueLoadTasks();
+                            }
+                        }
 
                         // 取消已完成任务的移动端通知
                         if (completed && this.plugin?.cancelMobileNotification) {
@@ -10262,7 +10279,7 @@ export class ProjectKanbanView {
                         const needsFullReload = !completed ||
                             (completed && childIds.length > 0) ||
                             (completed && task.parentId && !this.showCompletedSubtasks);
-                        if (needsFullReload) {
+                        if (!refreshTabsFromTasks && needsFullReload) {
                             if (completed && task.parentId && !this.showCompletedSubtasks) {
                                 // 不显示已完成子任务时，等勾选动画播放完再触发整页刷新，避免子任务提前消失
                                 this.lifecycle.timeout(() => this.queueLoadTasks(), 300);
@@ -10270,6 +10287,8 @@ export class ProjectKanbanView {
                                 this.queueLoadTasks();
                             }
                         }
+                    } else {
+                        this.queueLoadTasks();
                     }
                 }
             } catch (error) {
@@ -10848,7 +10867,7 @@ export class ProjectKanbanView {
      * @param taskIds 初始任务ID集合
      */
     private collectDescendantIds(taskIds: Set<string>): Set<string> {
-        const idToTask = new Map(this.tasks.map(t => [t.id, t]));
+        const hierarchy = new TaskHierarchyIndex(this.tasks);
         const visited = new Set<string>();
         const result = new Set<string>();
         const stack = Array.from(taskIds);
@@ -10857,9 +10876,8 @@ export class ProjectKanbanView {
             const id = stack.pop();
             if (!id || visited.has(id)) continue;
             visited.add(id);
-            // 查找直接子任务
-            for (const t of this.tasks) {
-                if (t.parentId === id && !result.has(t.id)) {
+            for (const t of hierarchy.children(id)) {
+                if (!result.has(t.id)) {
                     result.add(t.id);
                     stack.push(t.id);
                 }
@@ -10899,7 +10917,7 @@ export class ProjectKanbanView {
         const result: any[] = [];
         for (const t of tasksParam) result.push(t);
         for (const t of this.tasks) {
-            if (resultMap.has(t.id) && !tasksParam.find(pt => pt.id === t.id)) {
+            if (resultMap.has(t.id) && !rootIds.has(t.id)) {
                 result.push(t);
             }
         }
@@ -14978,6 +14996,24 @@ export class ProjectKanbanView {
         }
     }
 
+    private scheduleCompletionTabsRender(tasks: any[]): void {
+        if (this.disposed) return;
+        if (this.completionTabsRenderTimer !== undefined) {
+            this.lifecycle.clearTimeout(this.completionTabsRenderTimer);
+        }
+        this.completionTabsRenderTimer = this.lifecycle.timeout(() => {
+            this.completionTabsRenderTimer = undefined;
+            if (this.tasks !== tasks || this.isLoading) {
+                void this.queueLoadTasks();
+                return;
+            }
+            void this.renderKanban().catch(error => {
+                console.error('Failed to render kanban completion:', error);
+                void this.queueLoadTasks();
+            });
+        }, 300);
+    }
+
     private scheduleDelayedMoveToStatusColumn(taskId: string, delayMs: number): void {
         if (this.disposed) return;
         this.clearCompletionMoveTimer(taskId);
@@ -15010,10 +15046,11 @@ export class ProjectKanbanView {
      * @param updates 更新的字段
      */
     private updateTaskElementDOM(taskId: string, updates: Partial<any>) {
+        const deferTabsRender = !!updates.__deferTabsRender;
         const taskEl = this.container.querySelector(`[data-task-id="${taskId}"]`) as HTMLElement;
         if (!taskEl) {
             // 如果找不到DOM元素，可能需要重新渲染
-            this.queueLoadTasks();
+            if (!deferTabsRender) this.queueLoadTasks();
             return;
         }
 
@@ -15136,7 +15173,7 @@ export class ProjectKanbanView {
 
         // 如果状态改变，智能移动任务卡片到新列
         const skipStatusMove = !!(updates as any).__skipStatusMove;
-        if ('kanbanStatus' in updates || 'completed' in updates || 'date' in updates) {
+        if (!deferTabsRender && ('kanbanStatus' in updates || 'completed' in updates || 'date' in updates)) {
             const deferStatusMoveMs = (typeof (updates as any).__deferStatusMoveMs === 'number')
                 ? Math.max(0, Number((updates as any).__deferStatusMoveMs))
                 : 0;
@@ -15165,7 +15202,7 @@ export class ProjectKanbanView {
 
         // 乐观更新完成状态/自定义进度后，局部重绘当前任务及祖先任务，
         // 确保进度条（含父任务聚合进度）立即与最新数据一致
-        if ('completed' in updates || 'customProgress' in updates) {
+        if (!deferTabsRender && ('completed' in updates || 'customProgress' in updates)) {
             if (skipStatusMove) {
                 // 子任务完成动画期间不刷新自身，避免替换 DOM 导致勾选动画被打断，只刷新祖先进度
                 this.refreshAncestorProgress(taskId);

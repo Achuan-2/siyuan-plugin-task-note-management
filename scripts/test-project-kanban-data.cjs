@@ -27,6 +27,9 @@ const methods = extract('src/components/panel/ProjectKanbanView.ts', 'ProjectKan
     'getReminders', 'editTask', 'showTaskNotePreview', 'handleOptimisticNoteSaved',
     'updateTaskNoteElement', 'handleTaskNoteClick', 'setReminderPinned', 'setPriority',
     'updateTaskElementDOM', 'batchUpdateTasks', 'findOrCreateUiTask', 'getAllDescendantIds',
+    'toggleTaskCompletion', 'completeAllChildTasks', 'syncCustomProgressOnCompletion', 'normalizeCustomProgress',
+    'scheduleCompletionTabsRender', 'scheduleDelayedMoveToStatusColumn', 'clearCompletionMoveTimer',
+    'getCustomGroupStatusDisplayMode',
     'prepareCrossProjectMove', 'getDroppedTaskIds', 'isTaskDrag', 'bindProjectTabDropTarget', 'unbindProjectTabDropTarget',
     'handleDrop', 'buildCustomGroupDropUpdates', 'buildStatusDropUpdates',
     'addDropZoneEvents', 'addCustomGroupDropZoneEvents', 'addStatusSubGroupDropEvents', 'addTaskDragEvents',
@@ -638,13 +641,14 @@ function fixture(initial) {
         applyPriorityDisplayStyle() {},
     };
     const Board = new Function('loadSubscriptions', 'QuickReminderDialog', 'TaskRenderer', 'i18n', 'showMessage',
-        'getLogicalDateString', 'getLocalDateString', 'Constants', 'window', 'document', 'CustomEvent', 'TaskActionUndo', 'getTaskStatusUndoMessage', code + ';return Board;')(
-        async () => ({ subscriptions: {} }), QuickReminderDialog, TaskRenderer, key => key, () => {}, () => '2026-10-31', () => '2026-10-31',
+        'getLogicalDateString', 'getLocalDateString', 'getLocalDateTimeString', 'Constants', 'window', 'document', 'CustomEvent',
+        'TaskActionUndo', 'getTaskStatusUndoMessage', 'carryReminderBaseline', code + ';return Board;')(
+        async () => ({ subscriptions: {} }), QuickReminderDialog, TaskRenderer, key => key, () => {}, () => '2026-10-31', () => '2026-10-31', () => '2026-10-31 10:00:00',
         { SIYUAN_DROP_GUTTER: 'siyuan-gutter', SIYUAN_DROP_FILE: 'siyuan-file', SIYUAN_DROP_TAB: 'siyuan-tab' },
         { dispatchEvent: event => state.events.push(event) },
         { createElement: () => ({ className: '', innerHTML: '', remove() {} }) },
         class CustomEvent { constructor(type, options) { this.type = type; this.detail = options.detail; } },
-        TaskActionUndo, undoModule.getTaskStatusUndoMessage,
+        TaskActionUndo, undoModule.getTaskStatusUndoMessage, undoModule.carryReminderBaseline,
     );
     const plugin = {
         async loadReminderData(force) {
@@ -678,6 +682,60 @@ function fixture(initial) {
     }
     return { state, board };
 }
+
+test('状态页签完成父任务后从现有任务刷新，隐藏子任务不触发全量加载', async () => {
+    const parent = task('parent', 'A');
+    const child = { ...task('child', 'A'), parentId: parent.id };
+    const { state, board } = fixture({ parent, child });
+    const view = board('A');
+    const checkbox = { checked: false, classList: { remove() {} } };
+    const card = {
+        style: {},
+        closest: () => ({ dataset: { status: 'doing' } }),
+        querySelector: selector => selector.includes('checkbox') ? checkbox : null,
+    };
+    const timers = new Map();
+    let timerId = 0;
+    let reloads = 0;
+    const rendered = [];
+    Object.assign(view, {
+        tasks: clone([parent, child]),
+        kanbanMode: 'custom',
+        project: { customGroupStatusDisplayMode: 'tabs' },
+        selectedDateFilters: new Set(['all']),
+        completionMoveTimers: new Map(),
+        container: { querySelector: selector => selector.includes('"parent"') ? card : null },
+        isAbandonedStatus: status => status === 'abandoned',
+        isTaskRenderedInParentTree: () => false,
+        moveTaskCardToColumn: () => false,
+        refreshTaskAndAncestorProgress() {},
+        lifecycle: {
+            timeout: (callback, delay) => { timers.set(++timerId, { callback, delay }); return timerId; },
+            clearTimeout: id => timers.delete(id),
+        },
+        async queueLoadTasks() { reloads++; },
+        async renderKanban() {
+            rendered.push(this.tasks.filter(item => item.completed).map(item => item.id));
+        },
+    });
+
+    const completion = view.toggleTaskCompletion(view.tasks[0], true);
+    assert.equal(checkbox.checked, true);
+    assert.equal(rendered.length, 0);
+    await completion;
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(state.writes, 1);
+    assert.equal(state.data.parent.completed, true);
+    assert.equal(state.data.child.completed, true);
+    assert.equal(timers.size, 1);
+    const [refresh] = timers.values();
+    assert.equal(refresh.delay, 300);
+    refresh.callback();
+    assert.deepEqual(rendered, [['parent', 'child']]);
+    assert.equal(reloads, 0);
+    assert.equal(state.reads.length, 1);
+});
 
 test('旧看板后续保存保留另一个项目新增的 Waiting/TODO 任务及跨项目移动结果', async () => {
     const { state, board } = fixture({ source: task('source', 'A'), moved: task('moved', 'A') });
