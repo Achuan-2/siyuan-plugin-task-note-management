@@ -1028,22 +1028,23 @@ export class HabitEditDialog {
         intervalContainer.appendChild(intervalInput);
         intervalContainer.appendChild(intervalSuffix);
 
-        // 星期选择器
+        // 星期选择器（周一到周六在前，周日排在周六后；value 保持 Date.getDay() 语义：0=周日, 1=周一...6=周六）
         const weekdaysContainer = document.createElement('div');
         weekdaysContainer.style.cssText = 'display:flex; gap:8px; flex-wrap:wrap;';
         weekdaysContainer.style.display = 'none';
         const weekdayNamesArr = i18n("weekdayNames").split(',');
-        for (let i = 0; i < 7; i++) {
+        const weekdayOrder = [1, 2, 3, 4, 5, 6, 0];
+        for (const day of weekdayOrder) {
             const cbLabel = document.createElement('label');
             cbLabel.style.cssText = 'display:flex; align-items:center; gap:4px;';
             const cb = document.createElement('input');
             cb.type = 'checkbox';
             cb.name = 'weekday';
-            cb.value = String(i);
-            cb.checked = this.habit?.frequency?.weekdays ? this.habit.frequency.weekdays.includes(i) : false;
+            cb.value = String(day);
+            cb.checked = this.habit?.frequency?.weekdays ? this.habit.frequency.weekdays.includes(day) : false;
             cbLabel.appendChild(cb);
             const span = document.createElement('span');
-            span.textContent = `${i18n("week")}${weekdayNamesArr[i]}`;
+            span.textContent = `${i18n("week")}${weekdayNamesArr[day]}`;
             cbLabel.appendChild(span);
             weekdaysContainer.appendChild(cbLabel);
         }
@@ -1632,7 +1633,7 @@ export class HabitEditDialog {
 
         if (frequencyType === 'weekly') {
             if (weekdays && weekdays.length > 0) {
-                habit.frequency.weekdays = weekdays.sort((a, b) => a - b);
+                habit.frequency.weekdays = weekdays.sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
             } else if (interval && interval > 1) {
                 habit.frequency.interval = interval;
             }
