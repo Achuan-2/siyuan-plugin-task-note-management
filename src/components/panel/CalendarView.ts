@@ -55,7 +55,18 @@ import { createPomodoroStartSubmenu } from "@/utils/pomodoroPresets";
 import { HabitEditDialog } from "../dialog/HabitEditDialog";
 import { HabitStatsDialog } from "../stats/HabitStatsDialog";
 import { HabitDayDialog } from "../dialog/HabitDayDialog";
-import { getHabitGoalType, hasHabitPomodoroGoal, getHabitProgressOnDate, getHabitReminderTimes, getHabitReminderTimesForDate, shouldCheckInOnDate as shouldCheckInOnDateUtil, isHabitActiveOnDate } from "../../utils/habitUtils";
+import {
+    formatHabitReminderTimeDisplay,
+    getHabitGoalType,
+    hasHabitPomodoroGoal,
+    getHabitProgressOnDate,
+    getHabitReminderTimes,
+    getHabitReminderTimesForDate,
+    isHabitReminderTimeCrossDay,
+    resolveHabitReminderTimeRange,
+    shouldCheckInOnDate as shouldCheckInOnDateUtil,
+    isHabitActiveOnDate
+} from "../../utils/habitUtils";
 import { buildLinkedHabitPomodoroData, getLinkedTaskPomodoroStatsByDate, type LinkedTaskPomodoroDayStats } from "../../utils/linkedHabitPomodoro";
 import { HabitGroupManager } from "../dataManager/habitGroupManager";
 import { normalizeReminderSkipWeekendMode, shouldSkipReminderOnDate, type HolidayData, getReminderSkipWeekendsEffective, getReminderSkipHolidaysEffective } from "../../utils/reminderSkipDate";
@@ -2281,9 +2292,20 @@ export class CalendarView {
                     if (draggedEvent.extendedProps.type !== 'habitReminderTime' && draggedEvent.extendedProps.type !== 'habitCheckInTime') {
                         return false;
                     }
+                    const targetDate = draggedEvent.extendedProps.date;
                     const dropDate = getLocalDateString(dropInfo.start);
                     const dropEndDate = dropInfo.end ? getLocalDateString(new Date(dropInfo.end.getTime() - 1000)) : dropDate;
-                    if (dropDate !== draggedEvent.extendedProps.date || dropEndDate !== draggedEvent.extendedProps.date) {
+                    if (draggedEvent.extendedProps.type === 'habitReminderTime') {
+                        const maxEndDate = targetDate ? addDaysToDate(targetDate, 1) : dropDate;
+                        const durationMs = dropInfo.end ? dropInfo.end.getTime() - dropInfo.start.getTime() : 0;
+                        if (
+                            dropDate !== targetDate ||
+                            (dropEndDate !== targetDate && dropEndDate !== maxEndDate) ||
+                            durationMs >= 24 * 60 * 60 * 1000
+                        ) {
+                            return false;
+                        }
+                    } else if (dropDate !== targetDate || dropEndDate !== targetDate) {
                         return false;
                     }
                 }
@@ -3533,10 +3555,15 @@ export class CalendarView {
                 ? newEndDate.getTime() - newStartDate.getTime()
                 : null;
             const shouldPersistEndTime = !!previousEntry?.endTime || (!!oldDuration && !!newDuration && oldDuration !== newDuration);
+            let normalizedEndTime = shouldPersistEndTime && endTimeStr ? endTimeStr : undefined;
+            if (normalizedEndTime && normalizedEndTime === startTimeStr && newDuration && newDuration > 0) {
+                const clampedEnd = new Date(newStartDate.getTime() + Math.min(newDuration, 23 * 60 * 60 * 1000 + 55 * 60 * 1000));
+                normalizedEndTime = getLocalDateTime(clampedEnd).timeStr;
+            }
             updatedReminderTimes[reminderIndex] = {
                 ...updatedReminderTimes[reminderIndex],
                 time: startTimeStr,
-                endTime: shouldPersistEndTime && endTimeStr ? endTimeStr : undefined
+                endTime: normalizedEndTime
             };
 
             if (!habit.reminderTimeModifications) {
@@ -9227,8 +9254,9 @@ export class CalendarView {
 
     private shouldCheckHabitOnDate(habit: any, date: string): boolean {
         if (habit.abandoned) return false;
-        if (!isHabitActiveOnDate(habit, date)) return false;
-        return shouldCheckInOnDateUtil(habit, date);
+        const scheduleOptions = { holidayData: this.holidays as HolidayData };
+        if (!isHabitActiveOnDate(habit, date, scheduleOptions)) return false;
+        return shouldCheckInOnDateUtil(habit, date, scheduleOptions);
     }
 
     private getHabitProgressInfoOnDate(habit: any, date: string) {
@@ -9356,7 +9384,7 @@ export class CalendarView {
         return ordered;
     }
 
-    private async addHabitEventsToList(events: any[], startDate: string, endDate: string, showAllDayHabits: boolean) {
+    private async addHabitEventsToList(events: any[], startDate: string, endDate: string, showAllDayHabits: boolean = true) {
         try {
             const habitData = await this.plugin.loadHabitData();
             const habits = await this.getOrderedHabitsForCalendar(Object.values(habitData || {}) as any[]);
@@ -9382,13 +9410,16 @@ export class CalendarView {
             });
 
             const start = new Date(startDate + 'T00:00:00');
+            const scanStart = new Date(start);
+            scanStart.setDate(scanStart.getDate() - 1);
             const end = new Date(endDate + 'T00:00:00');
 
             for (const habit of habits) {
                 if (!habit || !habit.id) continue;
 
-                for (const current = new Date(start); current <= end; current.setDate(current.getDate() + 1)) {
+                for (const current = new Date(scanStart); current <= end; current.setDate(current.getDate() + 1)) {
                     const dateStr = getLocalDateString(current);
+                    const isBeforeViewport = compareDateStrings(dateStr, startDate) < 0;
                     const progressInfo = this.getHabitProgressInfoOnDate(habit, dateStr);
                     const completed = progressInfo.completed;
                     const checkedEmojis = this.getHabitCheckInEmojisOnDate(habit, dateStr);
@@ -9397,15 +9428,30 @@ export class CalendarView {
                     // 如果既不是该日期的任务，也没有任何打卡记录，则跳过
                     if (!isDue && !completed && checkedEmojis.length === 0) continue;
 
-                    // 过去日期：未完成且无打卡记录不显示；有打卡记录则显示（如果开启了始终显示习惯提醒时间，则不跳过，以便显示提醒时间）
-                    if (!this.alwaysShowHabitReminderTime && compareDateStrings(dateStr, today) < 0 && !completed && checkedEmojis.length === 0) continue;
+                    const reminderTimes = getHabitReminderTimesForDate(habit, dateStr);
+                    const hasCrossDayIntoActiveWindow = reminderTimes.some((entry) => {
+                        if (!isHabitReminderTimeCrossDay(entry)) return false;
+                        const range = resolveHabitReminderTimeRange(dateStr, entry, 15);
+                        return !!range && compareDateStrings(range.endDate, isBeforeViewport ? startDate : today) >= 0;
+                    });
+
+                    // 视口前一天仅用于补全跨日进入当前视图的习惯提醒时间事件
+                    if (isBeforeViewport && !hasCrossDayIntoActiveWindow) continue;
+
+                    // 过去日期：未完成且无打卡记录不显示；有打卡记录或跨入今日的跨日提醒则保留
+                    if (
+                        !this.alwaysShowHabitReminderTime &&
+                        compareDateStrings(dateStr, today) < 0 &&
+                        !completed &&
+                        checkedEmojis.length === 0 &&
+                        !hasCrossDayIntoActiveWindow
+                    ) continue;
 
                     if (this.currentCompletionFilter === 'completed' && !completed) continue;
                     if (this.currentCompletionFilter === 'incomplete' && completed) continue;
 
-                    const reminderTimes = getHabitReminderTimesForDate(habit, dateStr);
                     // 无提醒时间的习惯在允许显示全天习惯时作为全天事件显示。
-                    if (showAllDayHabits && !reminderTimes.length) {
+                    if (!isBeforeViewport && showAllDayHabits && !reminderTimes.length) {
                         events.push({
                             id: `habit-${habit.id}-${dateStr}`,
                             title: habit.title || i18n("unnamedTask"),
@@ -9442,7 +9488,7 @@ export class CalendarView {
                         });
                     }
 
-                    const checkInTimeEntries = this.showHabitCheckInTime
+                    const checkInTimeEntries = !isBeforeViewport && this.showHabitCheckInTime
                         ? this.getHabitCheckInTimeEntriesOnDate(habit, dateStr)
                         : [];
                     checkInTimeEntries.forEach((entry, index) => {
@@ -9496,43 +9542,25 @@ export class CalendarView {
                         });
                     });
 
-                    if (!this.alwaysShowHabitReminderTime && compareDateStrings(dateStr, today) < 0) continue;
-
                     // 如果设置了不显示提醒时间，则跳过
                     if (!this.showReminderTime) continue;
 
                     if (!reminderTimes.length) continue;
 
                     reminderTimes.forEach((entry, index) => {
-                        const parsed = this.parseReminderTimeToDateTime(entry.time, dateStr);
-                        if (!parsed?.time) return;
+                        const range = resolveHabitReminderTimeRange(dateStr, entry, 15);
+                        if (!range) return;
+                        if (isBeforeViewport && compareDateStrings(range.endDate, startDate) < 0) return;
+                        if (compareDateStrings(range.startDate, endDate) > 0) return;
+                        if (!this.alwaysShowHabitReminderTime && compareDateStrings(range.endDate, today) < 0) return;
 
-                        const startTime = new Date(`${dateStr}T${parsed.time}:00`);
-                        if (Number.isNaN(startTime.getTime())) return;
-
-                        // 移除对今天过去时间的过滤，始终显示今天的所有提醒，方便补打卡
-                        // if (dateStr === today && startTime.getTime() < Date.now()) return;
-
-                        let endTime = new Date(startTime.getTime() + 15 * 60 * 1000);
-                        if (entry.endTime) {
-                            const parsedEnd = this.parseReminderTimeToDateTime(entry.endTime, dateStr);
-                            if (parsedEnd?.time) {
-                                const explicitEnd = new Date(`${dateStr}T${parsedEnd.time}:00`);
-                                if (!Number.isNaN(explicitEnd.getTime()) && explicitEnd > startTime) {
-                                    endTime = explicitEnd;
-                                }
-                            }
-                        }
-                        const endDateStr = getLocalDateString(endTime);
-                        const endTimeStr = endTime.toTimeString().substring(0, 5);
-
-                        const isExpired = !completed && startTime.getTime() < Date.now();
+                        const isExpired = !completed && range.end.getTime() < Date.now();
 
                         events.push({
                             id: `habit-${habit.id}-${dateStr}__reminder__${index}`,
                             title: habit.title || i18n("unnamedTask"),
-                            start: `${dateStr}T${parsed.time}:00`,
-                            end: `${endDateStr}T${endTimeStr}:00`,
+                            start: `${range.startDate}T${range.startTime}:00`,
+                            end: `${range.endDate}T${range.endTime}:00`,
                             allDay: false,
                             display: 'block',
                             backgroundColor: completed ? 'rgba(46, 125, 50, 0.62)' : '#43a047',
@@ -9549,6 +9577,8 @@ export class CalendarView {
                                 icon: habit.icon,
                                 color: habit.color,
                                 date: dateStr,
+                                endDate: range.isCrossDay ? range.endDate : null,
+                                isCrossDayReminder: range.isCrossDay,
                                 completed,
                                 checkedEmojis,
                                 note: entry.note || habit.note || '',
@@ -9565,8 +9595,8 @@ export class CalendarView {
                                 reminderEndAt: entry.endTime,
                                 reminderTimeNote: entry.note,
                                 reminderTimeIndex: index,
-                                time: parsed.time,
-                                endTime: entry.endTime || null
+                                time: range.startTime,
+                                endTime: entry.endTime ? range.endTime : null
                             }
                         });
                     });
@@ -11152,7 +11182,9 @@ export class CalendarView {
                     `</div>`
                 );
             } else {
-                const dateText = reminder.date || '';
+                const dateText = reminder.date
+                    ? (reminder.endDate && reminder.endDate !== reminder.date ? `${reminder.date} ~ ${reminder.endDate}` : reminder.date)
+                    : '';
                 if (dateText) {
                     htmlParts.push(
                         `<div style="color: var(--b3-theme-on-surface); margin-bottom: 6px; display: flex; align-items: center; gap: 4px;">`,
@@ -11162,9 +11194,10 @@ export class CalendarView {
                     );
                 }
                 if (reminder.time) {
-                    const timeText = reminder.endTime && reminder.endTime !== reminder.time
-                        ? `${reminder.time} - ${reminder.endTime}`
-                        : reminder.time;
+                    const timeText = formatHabitReminderTimeDisplay(
+                        { time: reminder.time, endTime: reminder.endTime || undefined },
+                        i18n("habitReminderNextDayPrefix") || "次日"
+                    );
                     htmlParts.push(
                         `<div style="color: var(--b3-theme-on-surface); margin-bottom: 6px; display: flex; align-items: center; gap: 4px;">`,
                         `<span style="opacity: 0.7;">${renderTaskMetadataIcon('alarm')}</span>`,

@@ -60,6 +60,7 @@ import {
 } from "../dialog/HabitGroupFilterDialog";
 import { syncHabitMemoBlock, type HabitMemoCheckInEntry, type HabitMemoEmojiConfig } from "../dataManager/habitMemoBlockSync";
 import { getRepeatInstanceCompletedTime } from "../dataManager/repeatUtils";
+import type { HolidayData } from "../../utils/reminderSkipDate";
 
 interface HabitPomodoroStats {
     totalCount: number;
@@ -102,6 +103,7 @@ export class HabitPanel {
     private pomodoroRecordManager: PomodoroRecordManager;
     private linkedTaskPomodoroStats: Map<string, Map<string, LinkedTaskPomodoroDayStats>> = new Map();
     private linkedTaskIdsByHabit: Map<string, Set<string>> = new Map();
+    private holidayData: HolidayData = {};
     private miniCheckInGlyphContext?: CanvasRenderingContext2D | null;
     private miniCheckInGlyphImages = new Map<string, { url: string; width: number; height: number } | null>();
 
@@ -609,11 +611,13 @@ export class HabitPanel {
             }
             if (this.disposed) return;
 
-            const [habitData, reminderData] = await Promise.all([
+            const [habitData, reminderData, holidayData] = await Promise.all([
                 this.plugin.loadHabitData(),
-                this.plugin.loadReminderData()
+                this.plugin.loadReminderData(),
+                this.plugin.loadHolidayData ? this.plugin.loadHolidayData() : Promise.resolve({})
             ]);
             if (this.disposed) return;
+            this.holidayData = holidayData || {};
 
             await this.syncTaskCompletionAutoCheckIns(habitData || {}, reminderData || {});
             if (this.disposed) return;
@@ -903,7 +907,7 @@ export class HabitPanel {
 
 
     private isHabitEnded(habit: Habit): boolean {
-        return isHabitEndedOnDate(habit, getLogicalDateString());
+        return isHabitEndedOnDate(habit, getLogicalDateString(), { holidayData: this.holidayData });
     }
 
     private applyFilter(habits: Habit[]): Habit[] {
@@ -915,6 +919,7 @@ export class HabitPanel {
         }, {
             getPomodoroFocusMinutes: (habitId, date) => this.getHabitFocusMinutesByDate(habitId, date),
             includeNoFixedFrequency: this.plugin?.settings?.habitPanelShowNoFixedFrequencyInTodayPending === true,
+            holidayData: this.holidayData
         });
     }
 
@@ -1372,7 +1377,8 @@ export class HabitPanel {
             if (timesList && timesList.length > 0) {
                 const reminderItem = document.createElement('div');
                 reminderItem.className = 'habit-card__info-item habit-card__info-item--full';
-                const displayTimes = timesList.map(t => formatHabitReminderTimeDisplay(t));
+                const nextDayLabel = i18n("habitReminderNextDayPrefix") || "次日";
+                const displayTimes = timesList.map(t => formatHabitReminderTimeDisplay(t, nextDayLabel));
                 reminderItem.innerHTML = `<span class="habit-card__info-icon">${renderTaskMetadataIcon('alarm')}</span><span class="habit-card__info-text">${displayTimes.join(', ')}</span>`;
                 infoGrid.appendChild(reminderItem);
             }
@@ -1410,7 +1416,8 @@ export class HabitPanel {
         const checkInDaysMode = habit.frequency.type === 'none' ? 'total' : this.checkInDaysMode;
         const completionOptions = {
             getPomodoroFocusMinutes: (habitId: string, logicalDate: string) =>
-                this.getHabitFocusMinutesByDate(habitId, logicalDate)
+                this.getHabitFocusMinutesByDate(habitId, logicalDate),
+            holidayData: this.holidayData
         };
         const checkInDaysCount = checkInDaysMode === 'streak'
             ? getHabitStreakDays(habit, today, completionOptions)
@@ -1771,7 +1778,8 @@ export class HabitPanel {
             const day = new Date(weekStart);
             day.setDate(weekStart.getDate() + offset);
             const date = getLocalDateString(day);
-            const required = isHabitActiveOnDate(habit, date) && shouldCheckInOnDate(habit, date);
+            const scheduleOptions = { holidayData: this.holidayData };
+            const required = isHabitActiveOnDate(habit, date, scheduleOptions) && shouldCheckInOnDate(habit, date, scheduleOptions);
             const completed = isHabitCheckInDayComplete(habit, date, {
                 getPomodoroFocusMinutes: (habitId, logicalDate) => this.getHabitFocusMinutesByDate(habitId, logicalDate)
             });

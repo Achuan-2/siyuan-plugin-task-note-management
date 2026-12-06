@@ -2,6 +2,7 @@ import { setTaskMetadataText } from "../render/taskMetadataIcons";
 import { Dialog, showMessage, confirm } from "siyuan";
 import type { Habit, HabitEmojiConfig as HabitCheckInEmoji } from "../../utils/habitUtils";
 import { isHabitActiveOnDate, isHabitCheckInDayComplete, shouldCheckInOnDate, POMODORO_PER_SESSION_AUTO_CHECKIN_MEANING } from "../../utils/habitUtils";
+import type { HolidayData } from "../../utils/reminderSkipDate";
 import { getLocalDateString, getLocalDateTimeString, getLogicalDateString } from "../../utils/dateUtils";
 import { PomodoroRecordManager, type PomodoroSession } from "../dataManager/pomodoroRecord";
 import { i18n, getPluginInstance } from "../../pluginInstance";
@@ -33,6 +34,7 @@ export class HabitDayDialog {
     private renderVersion = 0;
     private weekStartDay = 1;
     private weekContainer: HTMLElement;
+    private holidayData: HolidayData = {};
 
     constructor(habit: Habit, dateStr: string, onSave: (habit: Habit) => Promise<void>, plugin?: any) {
         this.habit = habit;
@@ -73,10 +75,14 @@ export class HabitDayDialog {
 
     private async initializeWeekView(contentContainer: HTMLElement, actionContainer: HTMLElement) {
         try {
-            const settings = await this.plugin?.loadSettings?.();
+            const [settings, holidayData] = await Promise.all([
+                this.plugin?.loadSettings?.(),
+                this.plugin?.loadHolidayData?.()
+            ]);
             if (Number.isInteger(settings?.weekStartDay) && settings.weekStartDay >= 0 && settings.weekStartDay <= 6) {
                 this.weekStartDay = settings.weekStartDay;
             }
+            this.holidayData = holidayData || {};
         } catch (error) {
             console.warn("Failed to read week start setting:", error);
         }
@@ -132,7 +138,8 @@ export class HabitDayDialog {
         const weekdayNames = i18n("weekdayNames").split(",");
         dates.forEach(date => {
             const day = new Date(`${date}T12:00:00`);
-            const required = isHabitActiveOnDate(this.habit, date) && shouldCheckInOnDate(this.habit, date);
+            const scheduleOptions = { holidayData: this.holidayData };
+            const required = isHabitActiveOnDate(this.habit, date, scheduleOptions) && shouldCheckInOnDate(this.habit, date, scheduleOptions);
             const completed = isHabitCheckInDayComplete(this.habit, date, {
                 getPomodoroFocusMinutes: () => (sessionsByDate?.get(date) || []).reduce((sum, item) => sum + (item.session.duration || 0), 0)
             });

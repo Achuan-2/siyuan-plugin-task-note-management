@@ -31,9 +31,11 @@ export async function buildReminderSchedule(tasks: Record<string, any>, habits: 
     }, key => key);
     await scanner.check(tasks, getLocalDateString(now), null, holidays);
     const logicalDate = getLogicalDateString(now);
+    const habitScheduleOptions = { holidayData: holidays };
     for (const habit of Object.values(habits) as any[]) {
-        if (!habit?.id || habit.abandoned || !shouldCheckInOnDate(habit, logicalDate)) continue;
-        if (!isHabitActiveOnDate(habit, logicalDate)) continue;
+        if (!habit?.id || habit.abandoned) continue;
+        if (!isHabitActiveOnDate(habit, logicalDate, habitScheduleOptions)) continue;
+        if (!shouldCheckInOnDate(habit, logicalDate, habitScheduleOptions)) continue;
         for (const entry of getHabitReminderTimesForDate(habit, logicalDate)) {
             const date = entry.time.split(/[T ]/);
             if (date.length > 1 && date[0] !== logicalDate) continue;

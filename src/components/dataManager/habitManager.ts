@@ -1,4 +1,5 @@
-import type { Habit, HabitCheckIn, HabitCheckInEntry, HabitEmojiConfig, HabitGoalType } from "../../utils/habitUtils";
+import type { Habit, HabitCheckIn, HabitCheckInEntry, HabitEmojiConfig, HabitGoalType, HabitSkippedDateAction } from "../../utils/habitUtils";
+import type { ReminderSkipWeekendMode } from "../../utils/reminderSkipDate";
 
 export interface CreateHabitInput {
     title: string;
@@ -9,6 +10,9 @@ export interface CreateHabitInput {
     frequency?: Habit['frequency'];
     startDate: string;
     endDate?: string;
+    reminderSkipWeekendMode?: ReminderSkipWeekendMode;
+    reminderSkipHolidays?: boolean;
+    skippedDateAction?: HabitSkippedDateAction;
     icon?: string;
     color?: string;
     checkInEmojis?: HabitEmojiConfig[];
@@ -23,6 +27,9 @@ export interface UpdateHabitInput {
     frequency?: Habit['frequency'];
     startDate?: string;
     endDate?: string;
+    reminderSkipWeekendMode?: ReminderSkipWeekendMode;
+    reminderSkipHolidays?: boolean;
+    skippedDateAction?: HabitSkippedDateAction;
     icon?: string;
     color?: string;
     checkInEmojis?: HabitEmojiConfig[];
@@ -197,6 +204,15 @@ export class HabitManager {
         };
 
         if (input.endDate) habit.endDate = input.endDate;
+        if (input.reminderSkipWeekendMode && input.reminderSkipWeekendMode !== "none") {
+            habit.reminderSkipWeekendMode = input.reminderSkipWeekendMode;
+        }
+        if (input.reminderSkipHolidays === true) {
+            habit.reminderSkipHolidays = true;
+        }
+        if (input.skippedDateAction === "postpone" && (habit.reminderSkipWeekendMode || habit.reminderSkipHolidays)) {
+            habit.skippedDateAction = "postpone";
+        }
 
         this.habits[id] = habit;
         await this.saveHabits();
@@ -217,6 +233,18 @@ export class HabitManager {
         if (input.frequency !== undefined) updated.frequency = input.frequency;
         if (input.startDate !== undefined) updated.startDate = input.startDate;
         if (input.endDate !== undefined) updated.endDate = input.endDate;
+        if (input.reminderSkipWeekendMode !== undefined) {
+            updated.reminderSkipWeekendMode = input.reminderSkipWeekendMode === "none" ? undefined : input.reminderSkipWeekendMode;
+        }
+        if (input.reminderSkipHolidays !== undefined) {
+            updated.reminderSkipHolidays = input.reminderSkipHolidays ? true : undefined;
+        }
+        if (input.skippedDateAction !== undefined) {
+            updated.skippedDateAction = input.skippedDateAction === "postpone" ? "postpone" : undefined;
+        }
+        if (!updated.reminderSkipWeekendMode && !updated.reminderSkipHolidays) {
+            updated.skippedDateAction = undefined;
+        }
         if (input.icon !== undefined) updated.icon = input.icon;
         if (input.color !== undefined) updated.color = input.color;
         if (input.checkInEmojis !== undefined) updated.checkInEmojis = input.checkInEmojis;

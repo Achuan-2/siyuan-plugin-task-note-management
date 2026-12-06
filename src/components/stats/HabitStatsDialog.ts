@@ -1,5 +1,6 @@
 ﻿import { Dialog } from "siyuan";
 import { shouldCheckInOnDate as shouldCheckInOnDateUtil, isHabitCheckInDayComplete, getHabitDayVisualState, type Habit } from "../../utils/habitUtils";
+import type { HolidayData } from "../../utils/reminderSkipDate";
 import { HabitDayDialog } from "../dialog/HabitDayDialog";
 import { PomodoroRecordManager } from "../dataManager/pomodoroRecord";
 import {
@@ -63,6 +64,7 @@ export class HabitStatsDialog {
     private pomodoroRecordManager: PomodoroRecordManager | null = null;
     private pomodoroReady = false;
     private linkedTaskPomodoroStats: Map<string, Map<string, LinkedTaskPomodoroDayStats>> = new Map();
+    private holidayData: HolidayData = {};
     private defaultToLastCheckIn: boolean = false; // 是否默认显示最后一次打卡的月份/年份
 
     constructor(habit: Habit, onSave?: (habit: Habit) => Promise<void>, plugin?: any, defaultToLastCheckIn: boolean = false) {
@@ -130,12 +132,15 @@ export class HabitStatsDialog {
             );
             this.linkedTaskPomodoroStats = linkedData.statsByHabit;
 
-            // 加载设置
+            // 加载设置与节假日数据
             if (this.plugin && typeof this.plugin.loadSettings === 'function') {
                 const settings = await this.plugin.loadSettings();
                 if (settings && typeof settings.weekStartDay === 'number') {
                     this.weekStartDay = settings.weekStartDay;
                 }
+            }
+            if (this.plugin && typeof this.plugin.loadHolidayData === 'function') {
+                this.holidayData = (await this.plugin.loadHolidayData()) || {};
             }
         } catch (error) {
             console.warn("HabitStatsDialog: failed to initialize pomodoro data or settings", error);
@@ -412,63 +417,13 @@ export class HabitStatsDialog {
     }
 
     private shouldCheckInOnDate(habit: Habit, dateStr: string): boolean {
-        if (!this.isHabitWithinDateRange(habit, dateStr)) return false;
-
-        const frequency = habit.frequency || { type: "daily" };
-        const checkDate = new Date(`${dateStr}T00:00:00`);
-        const startDate = new Date(`${habit.startDate || dateStr}T00:00:00`);
-
-        switch (frequency.type) {
-            case "none":
-                return false;
-            case "daily":
-                if (frequency.interval) {
-                    const daysDiff = Math.floor((checkDate.getTime() - startDate.getTime()) / 86400000);
-                    return daysDiff >= 0 && daysDiff % frequency.interval === 0;
-                }
-                return true;
-
-            case "weekly":
-                if (frequency.weekdays && frequency.weekdays.length > 0) {
-                    return frequency.weekdays.includes(checkDate.getDay());
-                }
-                if (frequency.interval) {
-                    const weeksDiff = Math.floor((checkDate.getTime() - startDate.getTime()) / (86400000 * 7));
-                    return weeksDiff >= 0 && weeksDiff % frequency.interval === 0 && checkDate.getDay() === startDate.getDay();
-                }
-                return checkDate.getDay() === startDate.getDay();
-
-            case "monthly":
-                return shouldCheckInOnDateUtil(habit, dateStr);
-            case "yearly":
-                if (frequency.months && frequency.months.length > 0) {
-                    if (!frequency.months.includes(checkDate.getMonth() + 1)) return false;
-                    if (frequency.monthDays && frequency.monthDays.length > 0) {
-                        return frequency.monthDays.includes(checkDate.getDate());
-                    }
-                    return checkDate.getDate() === startDate.getDate();
-                }
-                if (frequency.interval) {
-                    const yearsDiff = checkDate.getFullYear() - startDate.getFullYear();
-                    return yearsDiff >= 0 &&
-                        yearsDiff % frequency.interval === 0 &&
-                        checkDate.getMonth() === startDate.getMonth() &&
-                        checkDate.getDate() === startDate.getDate();
-                }
-                return checkDate.getMonth() === startDate.getMonth() && checkDate.getDate() === startDate.getDate();
-
-            case "ebbinghaus":
-                const ebbinghausDaysDiff = Math.floor((checkDate.getTime() - startDate.getTime()) / 86400000);
-                const ebbinghausPattern = [1, 2, 4, 7, 15];
-                const maxPatternDay = 15;
-                if (ebbinghausDaysDiff < 0) return false;
-                if (ebbinghausDaysDiff === 0) return true;
-                if (ebbinghausPattern.includes(ebbinghausDaysDiff)) return true;
-                return ebbinghausDaysDiff > maxPatternDay && (ebbinghausDaysDiff - maxPatternDay) % 15 === 0;
-
-            default:
-                return true;
+        if (habit.startDate && dateStr < habit.startDate) return false;
+        const holidayData = this.holidayData;
+        if (habit.endDate && dateStr > habit.endDate) {
+            return habit.skippedDateAction === 'postpone'
+                && shouldCheckInOnDateUtil(habit, dateStr, { holidayData });
         }
+        return shouldCheckInOnDateUtil(habit, dateStr, { holidayData });
     }
 
     private getHabitPomodoroFocusMinutes(habit: Habit, dateStr: string): number {
@@ -654,7 +609,8 @@ export class HabitStatsDialog {
             const date = new Date(year, month, day);
             const dateStr = this.formatLocalDate(date);
             const dayState = getHabitDayVisualState(this.habit, dateStr, todayStr, {
-                getPomodoroFocusMinutes: (_, logicalDate) => this.getHabitPomodoroFocusMinutes(this.habit, logicalDate)
+                getPomodoroFocusMinutes: (_, logicalDate) => this.getHabitPomodoroFocusMinutes(this.habit, logicalDate),
+                holidayData: this.holidayData
             });
             const isComplete = dayState.done;
             const isPartial = dayState.isPartial;

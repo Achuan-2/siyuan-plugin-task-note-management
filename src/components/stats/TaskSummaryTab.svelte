@@ -5,6 +5,7 @@
     import { i18n } from "../../pluginInstance";
     import { getLocalDateString, getLogicalDateString, getLocaleTag } from "../../utils/dateUtils";
     import { shouldCheckInOnDate as shouldCheckInOnDateUtil } from "../../utils/habitUtils";
+    import type { HolidayData } from "../../utils/reminderSkipDate";
     import { ProjectManager } from "../dataManager/projectManager";
     import { generateRepeatInstances, getRepeatInstanceOriginalKey, getRepeatDescription } from "../dataManager/repeatUtils";
     import { PomodoroRecordManager } from "../dataManager/pomodoroRecord";
@@ -118,6 +119,7 @@
     let showPomodoro = true;
     let showHabit = true;
     let showHabitNotes = false;
+    let holidayData: HolidayData = {};
 
     onMount(async () => {
         projectManager = ProjectManager.getInstance(plugin);
@@ -141,6 +143,9 @@
             showPomodoro = settings.showPomodoroInSummary !== false;
             showHabit = settings.showHabitInSummary !== false;
             showHabitNotes = settings.showHabitNotesInSummary === true;
+            if (typeof plugin.loadHolidayData === "function") {
+                holidayData = (await plugin.loadHolidayData()) || {};
+            }
         } catch (e) {
             console.warn("Failed to load settings:", e);
         }
@@ -1202,56 +1207,13 @@
     }
 
     function shouldCheckInOnDate(habit: any, date: string): boolean {
-        if (habit.startDate > date) return false;
-        if (habit.endDate && habit.endDate < date) return false;
-
-        const { frequency } = habit;
-        const checkDate = new Date(`${date}T00:00:00`);
-        const startDate = new Date(`${habit.startDate}T00:00:00`);
-
-        switch (frequency?.type) {
-            case "none":
-                return false;
-            case "daily":
-                if (frequency.interval) {
-                    const daysDiff = Math.floor((checkDate.getTime() - startDate.getTime()) / 86400000);
-                    return daysDiff >= 0 && daysDiff % frequency.interval === 0;
-                }
-                return true;
-            case "weekly":
-                if (frequency.weekdays && frequency.weekdays.length > 0) {
-                    return frequency.weekdays.includes(checkDate.getDay());
-                }
-                if (frequency.interval) {
-                    const weeksDiff = Math.floor((checkDate.getTime() - startDate.getTime()) / (86400000 * 7));
-                    return weeksDiff >= 0 && weeksDiff % frequency.interval === 0 && checkDate.getDay() === startDate.getDay();
-                }
-                return checkDate.getDay() === startDate.getDay();
-            case "monthly":
-                return shouldCheckInOnDateUtil(habit, date);
-            case "yearly":
-                if (frequency.months && frequency.months.length > 0) {
-                    if (!frequency.months.includes(checkDate.getMonth() + 1)) return false;
-                    if (frequency.monthDays && frequency.monthDays.length > 0) {
-                        return frequency.monthDays.includes(checkDate.getDate());
-                    }
-                    return checkDate.getDate() === startDate.getDate();
-                }
-                if (frequency.interval) {
-                    const yearsDiff = checkDate.getFullYear() - startDate.getFullYear();
-                    return yearsDiff >= 0 && yearsDiff % frequency.interval === 0 && checkDate.getMonth() === startDate.getMonth() && checkDate.getDate() === startDate.getDate();
-                }
-                return checkDate.getMonth() === startDate.getMonth() && checkDate.getDate() === startDate.getDate();
-            case "ebbinghaus":
-                const ebbinghausDaysDiff = Math.floor((checkDate.getTime() - startDate.getTime()) / 86400000);
-                const ebbinghausPattern = [1, 2, 4, 7, 15];
-                const maxPatternDay = 15;
-                if (ebbinghausDaysDiff < 0) return false;
-                if (ebbinghausDaysDiff === 0) return true;
-                if (ebbinghausPattern.includes(ebbinghausDaysDiff)) return true;
-                return ebbinghausDaysDiff > maxPatternDay && (ebbinghausDaysDiff - maxPatternDay) % 15 === 0;
+        if (habit.startDate && habit.startDate > date) return false;
+        const currentHolidayData = typeof holidayData !== "undefined" ? holidayData : undefined;
+        if (habit.endDate && habit.endDate < date) {
+            return habit.skippedDateAction === "postpone"
+                && shouldCheckInOnDateUtil(habit, date, { holidayData: currentHolidayData });
         }
-        return true;
+        return shouldCheckInOnDateUtil(habit, date, { holidayData: currentHolidayData });
     }
 
     function isHabitComplete(habit: any, dateStr: string): boolean {

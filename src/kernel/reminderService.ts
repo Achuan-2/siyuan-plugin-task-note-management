@@ -316,7 +316,7 @@ export class KernelReminderService {
         }, key => this.translate(key));
         await scanner.check(tasks, today, currentTime, holidayData);
 
-        const habits = await this.collectHabitReminders(tasks, logicalDate, currentTime, timestamp, alreadyQueued);
+        const habits = await this.collectHabitReminders(tasks, logicalDate, currentTime, timestamp, alreadyQueued, holidayData);
         Object.assign(notifications, habits);
         const dailyKey = `daily_${logicalDate}`;
         const dailyTime = typeof settings.dailyNotificationTime === 'number'
@@ -441,7 +441,7 @@ export class KernelReminderService {
     }
 
     private async collectHabitReminders(tasks: Record<string, any>, date: string, time: string, timestamp: number,
-        alreadyQueued: (key: string) => boolean): Promise<Record<string, ExternalNotification>> {
+        alreadyQueued: (key: string) => boolean, holidayData: HolidayData = {}): Promise<Record<string, ExternalNotification>> {
         const result: Record<string, ExternalNotification> = {};
         this.activeHabitIds.clear();
         const habits = await this.storage.loadData(HABIT_DATA_FILE, true) || {};
@@ -450,9 +450,11 @@ export class KernelReminderService {
             : await this.storage.loadData(`pomodoroRecords/${date}.json`, true)) : null;
         const sessions = Array.isArray(record?.sessions) ? record.sessions.filter((session: any) => !session.inProgress) : [];
         const linkedStats = buildLinkedHabitPomodoroData(tasks, { [date]: record?.workByEvent ? record : { sessions } }).statsByHabit;
+        const scheduleOptions = { holidayData };
         for (const habit of Object.values(habits) as any[]) {
-            if (!habit?.id || habit.abandoned || !shouldCheckInOnDate(habit, date)) continue;
-            if (!isHabitActiveOnDate(habit, date)) continue;
+            if (!habit?.id || habit.abandoned) continue;
+            if (!isHabitActiveOnDate(habit, date, scheduleOptions)) continue;
+            if (!shouldCheckInOnDate(habit, date, scheduleOptions)) continue;
             const checkIn = await this.storage.loadData(`${HABIT_CHECKIN_DIR}/${habit.id}.json`, true);
             const currentHabit = { ...habit, checkIns: checkIn?.checkIns || habit.checkIns || {} };
             if (isHabitCompletedOnDate(currentHabit, date, {

@@ -1,6 +1,51 @@
 import { getMonthlyWeekRules, getMonthlyWeekdayDate, type MonthlyRepeatFields } from "./monthlyRepeat";
+import type { HolidayData, ReminderSkipWeekendMode } from "./reminderSkipDate";
+
+export function normalizeReminderSkipWeekendMode(value: any): ReminderSkipWeekendMode | undefined {
+    if (value === true) return 'saturdaySunday';
+    if (value === false) return 'none';
+    if (typeof value !== 'string') return undefined;
+
+    switch (value) {
+        case 'none':
+        case 'saturdaySunday':
+        case 'saturday':
+        case 'sunday':
+            return value;
+        case 'both':
+        case 'weekend':
+        case 'weekends':
+            return 'saturdaySunday';
+        default:
+            return undefined;
+    }
+}
+
+function isWeekendSkippedDate(dateStr: string | undefined, mode: ReminderSkipWeekendMode): boolean {
+    if (!dateStr || mode === 'none') return false;
+    const date = new Date(`${dateStr}T00:00:00`);
+    if (isNaN(date.getTime())) return false;
+    const day = date.getDay();
+    if (mode === 'saturdaySunday') return day === 0 || day === 6;
+    if (mode === 'saturday') return day === 6;
+    if (mode === 'sunday') return day === 0;
+    return false;
+}
+
+function isHolidayDate(dateStr: string | undefined, holidayData?: HolidayData): boolean {
+    if (!dateStr || !holidayData) return false;
+    const holiday = holidayData[dateStr];
+    if (!holiday) return false;
+    if (typeof holiday === 'string') return true;
+    return holiday.type !== 'workday';
+}
 
 export type HabitGoalType = "count" | "pomodoro" | "either";
+export type HabitSkippedDateAction = "skip" | "postpone";
+
+export interface HabitScheduleOptions {
+    holidayData?: HolidayData;
+}
 
 // 自动打卡的来源标识已写入历史记录，必须固定，不能随界面语言翻译。
 export const POMODORO_TARGET_AUTO_CHECKIN_MEANING = "番茄达标自动补录";
@@ -61,6 +106,9 @@ export interface HabitLike {
     reminderTimeModifications?: {
         [date: string]: HabitReminderTimeModification;
     };
+    reminderSkipWeekendMode?: ReminderSkipWeekendMode;
+    reminderSkipHolidays?: boolean;
+    skippedDateAction?: HabitSkippedDateAction;
     url?: string;
     habitMemoSyncMode?: HabitMemoSyncMode;
     habitMemoBlockId?: string;
@@ -128,6 +176,9 @@ export interface Habit extends HabitLike {
     reminderTimeModifications?: {
         [date: string]: HabitReminderTimeModification;
     };
+    reminderSkipWeekendMode?: ReminderSkipWeekendMode;
+    reminderSkipHolidays?: boolean;
+    skippedDateAction?: HabitSkippedDateAction;
     groupId?: string;
     priority?: 'high' | 'medium' | 'low' | 'none';
     checkInEmojis: HabitEmojiConfig[];
@@ -161,17 +212,52 @@ export function getHabitPomodoroTargetMinutes(habit: HabitLike): number {
     return Math.max(1, Number(habit?.target) || 1);
 }
 
-export function isHabitActiveOnDate(habit: HabitLike, date: string): boolean {
+function addDaysToDateString(date: string, days: number): string {
+    const [year, month, day] = date.split('-').map(Number);
+    const value = new Date(Date.UTC(year, month - 1, day));
+    value.setUTCDate(value.getUTCDate() + days);
+    return [
+        value.getUTCFullYear(),
+        String(value.getUTCMonth() + 1).padStart(2, '0'),
+        String(value.getUTCDate()).padStart(2, '0')
+    ].join('-');
+}
+
+export function getHabitSkipWeekendMode(habit?: HabitLike | null): ReminderSkipWeekendMode {
+    return normalizeReminderSkipWeekendMode(habit?.reminderSkipWeekendMode) || "none";
+}
+
+export function getHabitSkipHolidays(habit?: HabitLike | null): boolean {
+    return habit?.reminderSkipHolidays === true;
+}
+
+export function getHabitSkippedDateAction(habit?: HabitLike | null): HabitSkippedDateAction {
+    return habit?.skippedDateAction === "postpone" ? "postpone" : "skip";
+}
+
+export function hasHabitSkipConfig(habit?: HabitLike | null): boolean {
+    return getHabitSkipWeekendMode(habit) !== "none" || getHabitSkipHolidays(habit);
+}
+
+export function isHabitDateSkipped(habit: HabitLike, date: string, holidayData?: HolidayData): boolean {
+    if (!date || habit?.frequency?.type === "none") return false;
+    if (isWeekendSkippedDate(date, getHabitSkipWeekendMode(habit))) return true;
+    if (getHabitSkipHolidays(habit) && isHolidayDate(date, holidayData)) return true;
+    return false;
+}
+
+function isDateWithinHabitBounds(habit: HabitLike, date: string): boolean {
     if (!date) return false;
     if (habit?.startDate && habit.startDate > date) return false;
     if (habit?.endDate && habit.endDate < date) return false;
     return true;
 }
 
-export function shouldCheckInOnDate(habit: HabitLike, date: string): boolean {
+function matchesHabitBaseFrequency(habit: HabitLike, date: string): boolean {
     const frequency = habit?.frequency || { type: "daily" as HabitFrequencyType };
-    const checkDate = new Date(date);
-    const startDate = new Date(habit?.startDate || date);
+    const checkDate = new Date(`${date}T00:00:00`);
+    const startDate = new Date(`${habit?.startDate || date}T00:00:00`);
+    if (Number.isNaN(checkDate.getTime()) || Number.isNaN(startDate.getTime())) return false;
 
     switch (frequency.type) {
         case "none":
@@ -180,7 +266,7 @@ export function shouldCheckInOnDate(habit: HabitLike, date: string): boolean {
         case "daily":
             if (frequency.interval) {
                 const daysDiff = Math.floor((checkDate.getTime() - startDate.getTime()) / 86400000);
-                return daysDiff % frequency.interval === 0;
+                return daysDiff >= 0 && daysDiff % frequency.interval === 0;
             }
             return true;
 
@@ -190,27 +276,25 @@ export function shouldCheckInOnDate(habit: HabitLike, date: string): boolean {
             }
             if (frequency.interval) {
                 const weeksDiff = Math.floor((checkDate.getTime() - startDate.getTime()) / (86400000 * 7));
-                return weeksDiff % frequency.interval === 0 && checkDate.getDay() === startDate.getDay();
+                return weeksDiff >= 0 && weeksDiff % frequency.interval === 0 && checkDate.getDay() === startDate.getDay();
             }
             return checkDate.getDay() === startDate.getDay();
 
         case "monthly": {
             // 日期字符串表示本地日历日，按本地午夜解析，避免负时区落到前一天。
-            const monthlyDate = new Date(`${date}T00:00:00`);
-            const monthlyStart = new Date(`${habit?.startDate || date}T00:00:00`);
-            const monthsDiff = (monthlyDate.getFullYear() - monthlyStart.getFullYear()) * 12 +
-                monthlyDate.getMonth() - monthlyStart.getMonth();
+            const monthsDiff = (checkDate.getFullYear() - startDate.getFullYear()) * 12 +
+                checkDate.getMonth() - startDate.getMonth();
             const interval = Math.max(1, Math.floor(frequency.interval || 1));
             if (date < (habit.startDate || date) || monthsDiff % interval !== 0) return false;
             if (frequency.monthlyRepeatMode === 'weekday') {
                 return getMonthlyWeekRules(frequency).some(rule => getMonthlyWeekdayDate(
-                    monthlyDate.getFullYear(), monthlyDate.getMonth(), rule.order, rule.weekday
-                ) === monthlyDate.getDate());
+                    checkDate.getFullYear(), checkDate.getMonth(), rule.order, rule.weekday
+                ) === checkDate.getDate());
             }
             if (frequency.monthDays && frequency.monthDays.length > 0) {
-                return frequency.monthDays.includes(monthlyDate.getDate());
+                return frequency.monthDays.includes(checkDate.getDate());
             }
-            return monthlyDate.getDate() === monthlyStart.getDate();
+            return checkDate.getDate() === startDate.getDate();
         }
 
         case "yearly":
@@ -223,7 +307,8 @@ export function shouldCheckInOnDate(habit: HabitLike, date: string): boolean {
             }
             if (frequency.interval) {
                 const yearsDiff = checkDate.getFullYear() - startDate.getFullYear();
-                return yearsDiff % frequency.interval === 0 &&
+                return yearsDiff >= 0 &&
+                    yearsDiff % frequency.interval === 0 &&
                     checkDate.getMonth() === startDate.getMonth() &&
                     checkDate.getDate() === startDate.getDate();
             }
@@ -251,6 +336,71 @@ export function shouldCheckInOnDate(habit: HabitLike, date: string): boolean {
         default:
             return true;
     }
+}
+
+function hasPostponedHabitOccurrenceOnDate(habit: HabitLike, date: string, holidayData?: HolidayData): boolean {
+    if (!date || habit?.frequency?.type === "none") return false;
+    if (!hasHabitSkipConfig(habit) || getHabitSkippedDateAction(habit) !== "postpone") return false;
+    if (isHabitDateSkipped(habit, date, holidayData)) return false;
+    if (habit?.startDate && date < habit.startDate) return false;
+
+    // 顺延只可能来自紧邻 date 之前的连续跳过区间，遇到第一个非跳过日即可停止。
+    let cursor = addDaysToDateString(date, -1);
+    for (let step = 0; step < 365; step++) {
+        if (habit?.startDate && cursor < habit.startDate) break;
+        if (!isHabitDateSkipped(habit, cursor, holidayData)) break;
+        if (isDateWithinHabitBounds(habit, cursor) && matchesHabitBaseFrequency(habit, cursor)) {
+            return true;
+        }
+        cursor = addDaysToDateString(cursor, -1);
+    }
+    return false;
+}
+
+export function getHabitEffectiveEndDate(habit: HabitLike, holidayData?: HolidayData): string | undefined {
+    if (!habit?.endDate) return undefined;
+    if (habit.frequency?.type === "none") return habit.endDate;
+    if (!hasHabitSkipConfig(habit) || getHabitSkippedDateAction(habit) !== "postpone") {
+        return habit.endDate;
+    }
+    if (!isHabitDateSkipped(habit, habit.endDate, holidayData)) {
+        return habit.endDate;
+    }
+    let candidate = addDaysToDateString(habit.endDate, 1);
+    for (let step = 0; step < 365; step++) {
+        if (!isHabitDateSkipped(habit, candidate, holidayData)) {
+            return hasPostponedHabitOccurrenceOnDate(habit, candidate, holidayData) ? candidate : habit.endDate;
+        }
+        candidate = addDaysToDateString(candidate, 1);
+    }
+    return habit.endDate;
+}
+
+export function isHabitActiveOnDate(habit: HabitLike, date: string, options?: HabitScheduleOptions): boolean {
+    if (!date) return false;
+    if (habit?.startDate && habit.startDate > date) return false;
+    if (habit?.endDate && habit.endDate < date) {
+        return hasPostponedHabitOccurrenceOnDate(habit, date, options?.holidayData);
+    }
+    return true;
+}
+
+export function shouldCheckInOnDate(habit: HabitLike, date: string, options?: HabitScheduleOptions): boolean {
+    if (!date || habit?.frequency?.type === "none") return false;
+    if (!hasHabitSkipConfig(habit)) {
+        return matchesHabitBaseFrequency(habit, date);
+    }
+    const holidayData = options?.holidayData;
+    if (isHabitDateSkipped(habit, date, holidayData)) {
+        return false;
+    }
+    if (isDateWithinHabitBounds(habit, date) && matchesHabitBaseFrequency(habit, date)) {
+        return true;
+    }
+    if (getHabitSkippedDateAction(habit) === "postpone") {
+        return hasPostponedHabitOccurrenceOnDate(habit, date, holidayData);
+    }
+    return false;
 }
 
 export interface HabitProgress {
@@ -354,18 +504,20 @@ export function getHabitStreakDays(
     asOfDate: string,
     options?: {
         getPomodoroFocusMinutes?: (habitId: string, logicalDate: string) => number;
+        holidayData?: HolidayData;
     }
 ): number {
     if (habit.frequency?.type === "none") return 0;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(asOfDate)) return 0;
 
     const startDate = habit?.startDate || asOfDate;
-    let cursor = habit?.endDate && habit.endDate < asOfDate ? habit.endDate : asOfDate;
+    const effectiveEndDate = getHabitEffectiveEndDate(habit, options?.holidayData);
+    let cursor = effectiveEndDate && effectiveEndDate < asOfDate ? effectiveEndDate : asOfDate;
     if (cursor < startDate) return 0;
 
     let streak = 0;
     while (cursor >= startDate) {
-        if (isHabitActiveOnDate(habit, cursor) && shouldCheckInOnDate(habit, cursor)) {
+        if (isHabitActiveOnDate(habit, cursor, options) && shouldCheckInOnDate(habit, cursor, options)) {
             if (isHabitCheckInDayComplete(habit, cursor, options)) {
                 streak++;
             } else if (cursor !== asOfDate) {
@@ -419,9 +571,120 @@ export function getHabitReminderTimesForDate(habit: HabitLike, date: string): Ha
     return getHabitReminderTimes(habit);
 }
 
-export function formatHabitReminderTimeDisplay(entry: HabitReminderTimeEntry): string {
+function parseHabitReminderClock(raw?: string): { date?: string; time: string; minutes: number } | null {
+    if (!raw || typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const match = trimmed.match(/^(?:(\d{4}-\d{2}-\d{2})[T ])?(\d{1,2}):(\d{2})(?::\d{2})?$/);
+    if (!match) return null;
+    const hour = Number(match[2]);
+    const minute = Number(match[3]);
+    if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+        return null;
+    }
+    return {
+        date: match[1] || undefined,
+        time: `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
+        minutes: hour * 60 + minute
+    };
+}
+
+export function isHabitReminderTimeCrossDay(entry?: HabitReminderTimeEntry | null): boolean {
+    if (!entry?.time || !entry?.endTime) return false;
+    const start = parseHabitReminderClock(entry.time);
+    const end = parseHabitReminderClock(entry.endTime);
+    if (!start || !end) return false;
+    if (start.date && end.date) {
+        return end.date > start.date;
+    }
+    return end.minutes < start.minutes;
+}
+
+export interface ResolvedHabitReminderTimeRange {
+    startDate: string;
+    startTime: string;
+    endDate: string;
+    endTime: string;
+    isCrossDay: boolean;
+    start: Date;
+    end: Date;
+}
+
+export function resolveHabitReminderTimeRange(
+    dateStr: string,
+    entry: HabitReminderTimeEntry,
+    defaultDurationMinutes: number = 15
+): ResolvedHabitReminderTimeRange | null {
+    const parsedStart = parseHabitReminderClock(entry?.time);
+    if (!parsedStart) return null;
+    const startDate = parsedStart.date || dateStr;
+    if (!startDate) return null;
+    const start = new Date(`${startDate}T${parsedStart.time}:00`);
+    if (Number.isNaN(start.getTime())) return null;
+
+    let end: Date | null = null;
+    let endDate = startDate;
+    let endTime = parsedStart.time;
+    let isCrossDay = false;
+
+    if (entry.endTime) {
+        const parsedEnd = parseHabitReminderClock(entry.endTime);
+        if (parsedEnd) {
+            if (parsedEnd.date) {
+                const candidate = new Date(`${parsedEnd.date}T${parsedEnd.time}:00`);
+                if (!Number.isNaN(candidate.getTime()) && candidate > start) {
+                    end = candidate;
+                    endDate = parsedEnd.date;
+                    endTime = parsedEnd.time;
+                    isCrossDay = endDate > startDate;
+                }
+            } else if (parsedEnd.minutes > parsedStart.minutes) {
+                const candidate = new Date(`${startDate}T${parsedEnd.time}:00`);
+                if (!Number.isNaN(candidate.getTime())) {
+                    end = candidate;
+                    endDate = startDate;
+                    endTime = parsedEnd.time;
+                    isCrossDay = false;
+                }
+            } else if (parsedEnd.minutes < parsedStart.minutes) {
+                const nextDate = addDaysToDateString(startDate, 1);
+                const candidate = new Date(`${nextDate}T${parsedEnd.time}:00`);
+                if (!Number.isNaN(candidate.getTime()) && candidate > start) {
+                    end = candidate;
+                    endDate = nextDate;
+                    endTime = parsedEnd.time;
+                    isCrossDay = true;
+                }
+            }
+        }
+    }
+
+    if (!end) {
+        end = new Date(start.getTime() + defaultDurationMinutes * 60 * 1000);
+        endDate = `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, "0")}-${String(end.getDate()).padStart(2, "0")}`;
+        endTime = `${String(end.getHours()).padStart(2, "0")}:${String(end.getMinutes()).padStart(2, "0")}`;
+        isCrossDay = endDate > startDate;
+    }
+
+    return {
+        startDate,
+        startTime: parsedStart.time,
+        endDate,
+        endTime,
+        isCrossDay,
+        start,
+        end
+    };
+}
+
+export function formatHabitReminderTimeDisplay(entry: HabitReminderTimeEntry, nextDayLabel?: string): string {
     if (!entry?.time) return "";
     if (entry.endTime && entry.endTime !== entry.time) {
+        if (isHabitReminderTimeCrossDay(entry)) {
+            return nextDayLabel
+                ? `${entry.time} - ${nextDayLabel} ${entry.endTime}`
+                : `${entry.time} - ${entry.endTime} (+1)`;
+        }
         return `${entry.time} - ${entry.endTime}`;
     }
     return entry.time;
@@ -433,6 +696,7 @@ export function getTodayHabitBuckets<T extends HabitLike>(
     options?: {
         getPomodoroFocusMinutes?: (habitId: string, logicalDate: string) => number;
         includeNoFixedFrequency?: boolean;
+        holidayData?: HolidayData;
     }
 ): {
     dueHabits: T[];
@@ -444,9 +708,9 @@ export function getTodayHabitBuckets<T extends HabitLike>(
     const completedHabits: T[] = [];
 
     for (const habit of habits) {
-        if (habit?.abandoned === true || !isHabitActiveOnDate(habit, today)) continue;
+        if (habit?.abandoned === true || !isHabitActiveOnDate(habit, today, options)) continue;
 
-        const isScheduled = shouldCheckInOnDate(habit, today);
+        const isScheduled = shouldCheckInOnDate(habit, today, options);
         if (!isScheduled && habit.frequency?.type !== "none") continue;
         if (isScheduled) dueHabits.push(habit);
 
@@ -460,8 +724,10 @@ export function getTodayHabitBuckets<T extends HabitLike>(
     return { dueHabits, pendingHabits, completedHabits };
 }
 
-export function isHabitEndedOnDate(habit: HabitLike, date: string): boolean {
-    return !habit.abandoned && !!habit.endDate && habit.endDate < date;
+export function isHabitEndedOnDate(habit: HabitLike, date: string, options?: HabitScheduleOptions): boolean {
+    if (habit.abandoned || !habit.endDate) return false;
+    const effectiveEndDate = getHabitEffectiveEndDate(habit, options?.holidayData);
+    return !!effectiveEndDate && effectiveEndDate < date;
 }
 
 export function filterHabits<T extends HabitLike>(
@@ -472,9 +738,9 @@ export function filterHabits<T extends HabitLike>(
 ): T[] {
     const { today, tomorrow, yesterday } = dates;
     if (filter === 'abandoned') return habits.filter(habit => habit.abandoned);
-    if (filter === 'ended') return habits.filter(habit => isHabitEndedOnDate(habit, today));
+    if (filter === 'ended') return habits.filter(habit => isHabitEndedOnDate(habit, today, options));
 
-    const activeHabits = habits.filter(habit => !habit.abandoned && !isHabitEndedOnDate(habit, today));
+    const activeHabits = habits.filter(habit => !habit.abandoned && !isHabitEndedOnDate(habit, today, options));
     switch (filter) {
         case 'today':
             return getTodayHabitBuckets(activeHabits, today, options).pendingHabits;
@@ -483,7 +749,7 @@ export function filterHabits<T extends HabitLike>(
         case 'yesterdayCompleted':
             return activeHabits.filter(habit => isHabitCompletedOnDate(habit, yesterday, options));
         case 'tomorrow':
-            return activeHabits.filter(habit => isHabitActiveOnDate(habit, tomorrow) && shouldCheckInOnDate(habit, tomorrow));
+            return activeHabits.filter(habit => isHabitActiveOnDate(habit, tomorrow, options) && shouldCheckInOnDate(habit, tomorrow, options));
         case 'noFixedFrequency':
             return activeHabits.filter(habit => habit.frequency?.type === 'none');
         default:
@@ -552,9 +818,10 @@ export function getHabitDayVisualState(
     today: string,
     options?: {
         getPomodoroFocusMinutes?: (habitId: string, logicalDate: string) => number;
+        holidayData?: HolidayData;
     }
 ): HabitDayVisualState {
-    const required = isHabitActiveOnDate(habit, date) && shouldCheckInOnDate(habit, date);
+    const required = isHabitActiveOnDate(habit, date, options) && shouldCheckInOnDate(habit, date, options);
     const done = isHabitCheckInDayComplete(habit, date, options);
     const checkIn = habit?.checkIns?.[date];
     let emojis: string[] = [];

@@ -4,6 +4,7 @@ import { i18n } from '../../pluginInstance';
 import { getLogicalDateString, getRelativeDateString } from '../../utils/dateUtils';
 import { getEnvironmentSafeAllReminders } from '../../utils/reminderLoadUtils';
 import { ReminderTaskLogic } from '../../utils/reminderTaskLogic';
+import type { HolidayData } from '../../utils/reminderSkipDate';
 import {
     DEFAULT_HABIT_FILTER,
     HABIT_FILTER_OPTIONS,
@@ -52,6 +53,7 @@ export async function mountPomodoroTaskPicker(container: HTMLElement, plugin: an
 export function mountPomodoroHabitPicker(container: HTMLElement, plugin: {
     loadHabitData(): Promise<Record<string, Habit>>;
     loadReminderData(): Promise<Record<string, any>>;
+    loadHolidayData?(): Promise<HolidayData>;
     settings?: {
         habitPanelShowCompletedInTodayPending?: boolean;
         habitPanelShowNoFixedFrequencyInTodayPending?: boolean;
@@ -97,6 +99,7 @@ export function mountPomodoroHabitPicker(container: HTMLElement, plugin: {
     container.replaceChildren(toolbar, list);
 
     let habits: Habit[] = [];
+    let holidayData: HolidayData = {};
     let filteredHabits: Habit[] = [];
     let completedHabits: Habit[] = [];
     let filterRequest = 0;
@@ -200,6 +203,7 @@ export function mountPomodoroHabitPicker(container: HTMLElement, plugin: {
         };
         const options: Parameters<typeof filterHabits>[3] = {
             includeNoFixedFrequency: plugin.settings?.habitPanelShowNoFixedFrequencyInTodayPending === true,
+            holidayData,
         };
         const needsCompletion = statusFilter === 'today' || statusFilter === 'todayCompleted' || statusFilter === 'yesterdayCompleted';
 
@@ -247,8 +251,13 @@ export function mountPomodoroHabitPicker(container: HTMLElement, plugin: {
         status.textContent = i18n('loading');
         results.replaceChildren();
         try {
-            const [data] = await Promise.all([plugin.loadHabitData(), groupManager.initialize()]);
+            const [data, loadedHolidays] = await Promise.all([
+                plugin.loadHabitData(),
+                plugin.loadHolidayData ? plugin.loadHolidayData() : Promise.resolve({}),
+                groupManager.initialize()
+            ]);
             if (!isMounted()) return;
+            holidayData = loadedHolidays || {};
             filter.disabled = false;
             groupFilter.disabled = false;
             updateHabitGroupFilterButtonText(groupFilter, selectedGroups, groupManager.getAllGroups());

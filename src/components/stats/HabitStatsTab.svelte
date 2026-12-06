@@ -26,10 +26,12 @@ import {
     getHabitStreakDays,
     isHabitActiveOnDate,
     isHabitCheckInDayComplete,
+    isHabitEndedOnDate,
     formatHabitReminderTimeDisplay,
     shouldCheckInOnDate as shouldCheckInOnDateUtil,
     getHabitReminderTimes
 } from "../../utils/habitUtils";
+import type { HolidayData } from "../../utils/reminderSkipDate";
 
 export let plugin: any;
 
@@ -88,6 +90,7 @@ let monthOffset = 0;
 let yearOffset = 0;
 let pomodoroRecordManager: PomodoroRecordManager | null = null;
 let pomodoroReady = false;
+let holidayData: HolidayData = {};
 let pomodoroStatsRevision = 0;
 let linkedTaskPomodoroStats: Map<string, Map<string, LinkedTaskPomodoroDayStats>> = new Map();
 let overviewListEl: HTMLDivElement | null = null;
@@ -165,7 +168,11 @@ async function loadHabits() {
         } else {
             linkedTaskPomodoroStats = new Map();
         }
-        const habitData = await plugin.loadHabitData();
+        const [habitData, loadedHolidays] = await Promise.all([
+            plugin.loadHabitData(),
+            plugin.loadHolidayData ? plugin.loadHolidayData() : Promise.resolve({})
+        ]);
+        holidayData = loadedHolidays || {};
         habits = Object.values(habitData || {}) as Habit[];
     } catch (error) {
         console.error("Failed to load habit data:", error);
@@ -450,13 +457,15 @@ function nextLogPage(totalPages: number) {
 }
 
 function shouldCheckInOnDate(habit: Habit, dateStr: string): boolean {
-    return isHabitActiveOnDate(habit, dateStr) && shouldCheckInOnDateUtil(habit, dateStr);
+    const scheduleOptions = { holidayData };
+    return isHabitActiveOnDate(habit, dateStr, scheduleOptions) && shouldCheckInOnDateUtil(habit, dateStr, scheduleOptions);
 }
 
 function getDayVisualState(habit: Habit, dateStr: string, _revision: number): HabitDayVisualState {
     return getHabitDayVisualState(habit, dateStr, getTodayDateKey(), {
         getPomodoroFocusMinutes: (habitId, logicalDate) =>
-            habitId === habit.id ? getHabitPomodoroFocusMinutes(habit, logicalDate) : 0
+            habitId === habit.id ? getHabitPomodoroFocusMinutes(habit, logicalDate) : 0,
+        holidayData
     });
 }
 
@@ -521,7 +530,7 @@ function isHabitEnded(habit: Habit): boolean {
     if (habit.abandoned) return false; // 已放弃的习惯不归为已结束
     if (!habit.endDate) return false;
     const today = getTodayDateKey();
-    return habit.endDate < today;
+    return isHabitEndedOnDate(habit, today, { holidayData });
 }
 
 function isHabitAbandoned(habit: Habit): boolean {
@@ -563,7 +572,8 @@ function countTotalCheckIns(habit: Habit): number {
 function calculateStreak(habit: Habit): number {
     return getHabitStreakDays(habit, getLogicalDateString(), {
         getPomodoroFocusMinutes: (habitId, logicalDate) =>
-            habitId === habit.id ? getHabitPomodoroFocusMinutes(habit, logicalDate) : 0
+            habitId === habit.id ? getHabitPomodoroFocusMinutes(habit, logicalDate) : 0,
+        holidayData
     });
 }
 
@@ -1041,7 +1051,7 @@ $: if (logPage < 1) logPage = 1;
                                         {#if reminderTimes.length > 0}
                                             <span class="habit-meta-item">
                                                 <span class="habit-meta-icon">{@html renderTaskMetadataIcon('alarm')}</span>
-                                                <span>{reminderTimes.map(t => formatHabitReminderTimeDisplay(t)).join(', ')}</span>
+                                                <span>{reminderTimes.map(t => formatHabitReminderTimeDisplay(t, i18n("habitReminderNextDayPrefix") || "次日")).join(', ')}</span>
                                             </span>
                                         {/if}
                                     </div>

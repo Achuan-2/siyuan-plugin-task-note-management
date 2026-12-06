@@ -77,6 +77,7 @@ import {
     getHabitPomodoroTargetMinutes,
     getHabitReminderTimesForDate,
     getTodayHabitBuckets,
+    isHabitActiveOnDate,
     isHabitCompletedOnDate as isHabitCompletedOnDateUtil,
     shouldCheckInOnDate,
     POMODORO_TARGET_AUTO_CHECKIN_MEANING,
@@ -3153,11 +3154,13 @@ export default class ReminderPlugin extends Plugin {
             }
 
             const today = getLogicalDateString();
+            const holidayData = await this.loadHolidayData() || {};
             const buckets = getTodayHabitBuckets(Object.values(habitData) as any[], today, {
                 getPomodoroFocusMinutes: (habitId, date) => {
                     const manager = PomodoroRecordManager.getInstance(this);
                     return manager.getEventFocusTime(habitId, date) || 0;
-                }
+                },
+                holidayData
             });
 
             const pendingHabitCount = buckets.pendingHabits.length;
@@ -5062,8 +5065,9 @@ export default class ReminderPlugin extends Plugin {
     /**
      * 检查习惯是否在给定日期应该打卡（统一走 habitUtils）
      */
-    private shouldCheckHabitOnDate(habit: any, date: string): boolean {
-        return shouldCheckInOnDate(habit, date);
+    private shouldCheckHabitOnDate(habit: any, date: string, holidayData: HolidayData = this.getReminderSkipHolidayDataSnapshot()): boolean {
+        const scheduleOptions = { holidayData };
+        return isHabitActiveOnDate(habit, date, scheduleOptions) && shouldCheckInOnDate(habit, date, scheduleOptions);
     }
 
     private getLinkedTaskPomodoroStatsSnapshot(
@@ -6178,15 +6182,14 @@ export default class ReminderPlugin extends Plugin {
         const startDateCursor = new Date(`${today}T00:00:00`);
         const futureTimes: Date[] = [];
         const resolvedLinkedTaskPomodoroStats = linkedTaskPomodoroStats || this.getLinkedTaskPomodoroStatsSnapshot();
+        const holidayData = this.getReminderSkipHolidayDataSnapshot();
 
         for (let dayOffset = 0; dayOffset <= scanDays; dayOffset++) {
             const currentDate = new Date(startDateCursor);
             currentDate.setDate(startDateCursor.getDate() + dayOffset);
             const logicalDate = getLocalDateString(currentDate);
 
-            if (habit?.startDate && compareDateStrings(logicalDate, habit.startDate) < 0) continue;
-            if (habit?.endDate && compareDateStrings(logicalDate, habit.endDate) > 0) continue;
-            if (!this.shouldCheckHabitOnDate(habit, logicalDate)) continue;
+            if (!this.shouldCheckHabitOnDate(habit, logicalDate, holidayData)) continue;
             if (this.isHabitCompletedOnDate(habit, logicalDate, resolvedLinkedTaskPomodoroStats)) continue;
 
             const timeEntries = getHabitReminderTimesForDate(habit, logicalDate);
@@ -6643,6 +6646,8 @@ export default class ReminderPlugin extends Plugin {
             (session) => recordManager.calculateSessionCount(session)
         );
         const linkedTaskPomodoroStats = linkedPomodoroData.statsByHabit;
+        const holidayData = await this.loadHolidayData() || {};
+        const scheduleOptions = { holidayData };
 
         const habitsToProcess = targetHabitId ? [habitData[targetHabitId]].filter(Boolean) : Object.values(habitData);
 
@@ -6664,7 +6669,7 @@ export default class ReminderPlugin extends Plugin {
             const datesToCheck = new Set<string>([...allDates, ...habitCheckInDates]);
 
             datesToCheck.forEach((date) => {
-                const shouldCheckOnDate = shouldCheckInOnDate(habit, date);
+                const shouldCheckOnDate = isHabitActiveOnDate(habit, date, scheduleOptions) && shouldCheckInOnDate(habit, date, scheduleOptions);
                 const linkedFocusMinutes = getLinkedTaskPomodoroStatsByDateUtil(linkedTaskPomodoroStats, habit.id, date).focusMinutes;
                 const focusMinutes = (recordManager.getEventFocusTime(habit.id, date) || 0) + linkedFocusMinutes;
                 const isPomodoroTargetMet = shouldCheckOnDate && focusMinutes >= targetMinutes;

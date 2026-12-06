@@ -10,7 +10,17 @@ import { HabitCheckInEmojiDialog } from "./HabitCheckInEmojiDialog";
 import { PomodoroRecordManager } from "../dataManager/pomodoroRecord";
 import { PomodoroSessionsDialog } from "./PomodoroSessionsDialog";
 import { generateRandomColor } from "../../utils/uiUtils";
-import { getHabitGoalType, type HabitMemoSyncMode } from "../../utils/habitUtils";
+import {
+    getHabitGoalType,
+    getHabitSkipHolidays,
+    getHabitSkipWeekendMode,
+    getHabitSkippedDateAction,
+    isHabitReminderTimeCrossDay,
+    normalizeReminderSkipWeekendMode,
+    type HabitMemoSyncMode,
+    type HabitSkippedDateAction
+} from "../../utils/habitUtils";
+import type { ReminderSkipWeekendMode } from "../../utils/reminderSkipDate";
 
 export class HabitEditDialog {
     private dialog: Dialog;
@@ -325,6 +335,10 @@ export class HabitEditDialog {
         const frequencyGroup = this.createFrequencyGroup();
         form.appendChild(frequencyGroup);
 
+        // 跳过周末/节假日及顺延规则
+        const skipOptionsGroup = this.createSkipOptionsGroup();
+        form.appendChild(skipOptionsGroup);
+
         // 开始日期
         const today = new Date().toISOString().split('T')[0]; // YYYY-MM-DD format
         const startDateGroup = this.createFormGroup(i18n("habitStartDateLabel"), 'date', 'startDate', this.habit?.startDate || today);
@@ -399,9 +413,28 @@ export class HabitEditDialog {
             endInput.value = endTimeStr;
             endInput.style.cssText = 'width: 120px;';
 
+            const crossDayBadge = document.createElement('span');
+            crossDayBadge.className = 'habit-reminder-cross-day-badge';
+            crossDayBadge.textContent = i18n("habitReminderNextDayPrefix") || '次日';
+            crossDayBadge.style.cssText = 'font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--b3-theme-primary-lightest); color: var(--b3-theme-primary); white-space: nowrap; display: none;';
+
+            const updateCrossDayBadge = () => {
+                const isCrossDay = isHabitReminderTimeCrossDay({
+                    time: input.value?.trim() || '',
+                    endTime: endInput.value?.trim() || ''
+                });
+                crossDayBadge.style.display = isCrossDay ? 'inline-flex' : 'none';
+            };
+            input.addEventListener('input', updateCrossDayBadge);
+            input.addEventListener('change', updateCrossDayBadge);
+            endInput.addEventListener('input', updateCrossDayBadge);
+            endInput.addEventListener('change', updateCrossDayBadge);
+            updateCrossDayBadge();
+
             timeRangeWrap.appendChild(input);
             timeRangeWrap.appendChild(rangeSeparator);
             timeRangeWrap.appendChild(endInput);
+            timeRangeWrap.appendChild(crossDayBadge);
 
             const noteInput = document.createElement('input');
             noteInput.type = 'text';
@@ -440,10 +473,16 @@ export class HabitEditDialog {
 
         reminderGroup.appendChild(reminderTimesContainer);
         reminderGroup.appendChild(addTimeBtn);
+        const crossDayHint = document.createElement('div');
+        crossDayHint.textContent = i18n("habitReminderCrossDayHint") || '若结束时间早于开始时间（如 23:00 - 04:00），将自动按跨至次日处理并在日历视图中跨日显示';
+        crossDayHint.style.cssText = 'font-size: 12px; color: var(--b3-theme-on-surface-light);';
+        reminderGroup.appendChild(crossDayHint);
         form.appendChild(reminderGroup);
         const frequencySelect = frequencyGroup.querySelector('select') as HTMLSelectElement;
         const updateReminderVisibility = () => {
-            reminderGroup.style.display = frequencySelect.value === 'none' ? 'none' : 'flex';
+            const isNone = frequencySelect.value === 'none';
+            reminderGroup.style.display = isNone ? 'none' : 'flex';
+            skipOptionsGroup.style.display = isNone ? 'none' : 'flex';
         };
         frequencySelect.addEventListener('change', updateReminderVisibility);
         updateReminderVisibility();
@@ -637,6 +676,14 @@ export class HabitEditDialog {
                 endDate: (form.querySelector('input[name="endDate"]') as HTMLInputElement | null)?.value || undefined,
                 reminderTime: this.habit?.reminderTime,
                 reminderTimes: this.habit?.reminderTimes || [],
+                reminderSkipWeekendMode: normalizeReminderSkipWeekendMode(
+                    (form.querySelector('select[name="reminderSkipWeekendMode"]') as HTMLSelectElement | null)?.value
+                ) || this.habit?.reminderSkipWeekendMode,
+                reminderSkipHolidays: (form.querySelector('select[name="reminderSkipHolidays"]') as HTMLSelectElement | null)
+                    ? (form.querySelector('select[name="reminderSkipHolidays"]') as HTMLSelectElement).value === 'true'
+                    : this.habit?.reminderSkipHolidays,
+                skippedDateAction: ((form.querySelector('select[name="skippedDateAction"]') as HTMLSelectElement | null)?.value as HabitSkippedDateAction)
+                    || this.habit?.skippedDateAction,
                 groupId: this.habit?.groupId,
                 sort: this.habit?.sort,
                 priority: this.habit?.priority || 'none',
@@ -1201,6 +1248,79 @@ export class HabitEditDialog {
         return container;
     }
 
+    private createSkipOptionsGroup(): HTMLElement {
+        const group = document.createElement('div');
+        group.style.cssText = 'display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--b3-border-color); border-radius: 6px; background: var(--b3-theme-surface-lighter);';
+
+        const title = document.createElement('label');
+        title.textContent = i18n("reminderSkipDateOptions") || '提醒跳过';
+        title.style.cssText = 'font-weight: bold; font-size: 14px;';
+        group.appendChild(title);
+
+        const list = document.createElement('div');
+        list.style.cssText = 'display: flex; flex-direction: column; gap: 8px;';
+
+        const createRow = (labelText: string, selectEl: HTMLSelectElement) => {
+            const row = document.createElement('label');
+            row.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px;';
+            const span = document.createElement('span');
+            span.textContent = labelText;
+            selectEl.className = 'b3-select';
+            selectEl.style.cssText = 'min-width: 170px;';
+            row.appendChild(span);
+            row.appendChild(selectEl);
+            return row;
+        };
+
+        const weekendSelect = document.createElement('select');
+        weekendSelect.name = 'reminderSkipWeekendMode';
+        const weekendOptions: Array<{ value: ReminderSkipWeekendMode; label: string }> = [
+            { value: 'none', label: i18n('reminderSkipWeekendNone') || '不跳过' },
+            { value: 'saturdaySunday', label: i18n('reminderSkipWeekendSaturdaySunday') || '跳过周六和周日' },
+            { value: 'saturday', label: i18n('reminderSkipWeekendSaturday') || '仅跳过周六' },
+            { value: 'sunday', label: i18n('reminderSkipWeekendSunday') || '仅跳过周日' }
+        ];
+        weekendSelect.innerHTML = weekendOptions
+            .map(opt => `<option value="${opt.value}">${opt.label}</option>`)
+            .join('');
+        weekendSelect.value = getHabitSkipWeekendMode(this.habit);
+
+        const holidaysSelect = document.createElement('select');
+        holidaysSelect.name = 'reminderSkipHolidays';
+        holidaysSelect.innerHTML = `
+            <option value="false">${i18n('reminderSkipWeekendNone') || '不跳过'}</option>
+            <option value="true">${i18n('reminderSkipHolidaysYes') || '跳过节假日'}</option>
+        `;
+        holidaysSelect.value = getHabitSkipHolidays(this.habit) ? 'true' : 'false';
+
+        const actionSelect = document.createElement('select');
+        actionSelect.name = 'skippedDateAction';
+        actionSelect.innerHTML = `
+            <option value="skip">${i18n('repeatSkipCurrentCycle') || '跳过本周期'}</option>
+            <option value="postpone">${i18n('repeatPostponeToNextAvailableDate') || '顺延到下一个可用日'}</option>
+        `;
+        actionSelect.value = getHabitSkippedDateAction(this.habit);
+
+        const weekendRow = createRow(i18n('habitSkipWeekends') || '习惯跳过周末', weekendSelect);
+        const holidaysRow = createRow(i18n('habitSkipHolidays') || '习惯跳过节假日', holidaysSelect);
+        const actionRow = createRow(i18n('repeatSkippedDateAction') || '遇到跳过日期', actionSelect);
+
+        const updateActionVisibility = () => {
+            const hasSkip = weekendSelect.value !== 'none' || holidaysSelect.value === 'true';
+            actionRow.style.display = hasSkip ? 'flex' : 'none';
+        };
+        weekendSelect.addEventListener('change', updateActionVisibility);
+        holidaysSelect.addEventListener('change', updateActionVisibility);
+        updateActionVisibility();
+
+        list.appendChild(weekendRow);
+        list.appendChild(holidaysRow);
+        list.appendChild(actionRow);
+        group.appendChild(list);
+
+        return group;
+    }
+
     private createGroupSelect(): HTMLElement {
         const group = document.createElement('div');
         group.style.cssText = 'display: flex; flex-direction: column; gap: 4px;';
@@ -1310,6 +1430,15 @@ export class HabitEditDialog {
             return;
         }
 
+        const skipWeekendModeRaw = frequencyType === 'none'
+            ? 'none'
+            : (normalizeReminderSkipWeekendMode(formData.get('reminderSkipWeekendMode')) || 'none');
+        const skipHolidaysEnabled = frequencyType !== 'none' && formData.get('reminderSkipHolidays') === 'true';
+        const hasAnySkip = skipWeekendModeRaw !== 'none' || skipHolidaysEnabled;
+        const skippedDateActionRaw: HabitSkippedDateAction | undefined = hasAnySkip && formData.get('skippedDateAction') === 'postpone'
+            ? 'postpone'
+            : undefined;
+
         const habit: Habit = {
             id: this.habit?.id || `habit-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
             icon,
@@ -1333,6 +1462,9 @@ export class HabitEditDialog {
             reminderTimeModifications: this.habit?.reminderTimeModifications
                 ? JSON.parse(JSON.stringify(this.habit.reminderTimeModifications))
                 : undefined,
+            reminderSkipWeekendMode: skipWeekendModeRaw !== 'none' ? skipWeekendModeRaw : undefined,
+            reminderSkipHolidays: skipHolidaysEnabled ? true : undefined,
+            skippedDateAction: skippedDateActionRaw,
             blockId: parsedBlockId || undefined,
             url,
             habitMemoSyncMode,

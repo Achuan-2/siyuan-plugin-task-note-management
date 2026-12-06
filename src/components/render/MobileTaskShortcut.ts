@@ -912,8 +912,11 @@ export class MobileTaskShortcut {
 
         const habitCountPromise = (async () => {
             try {
-                const [habitData, { getLogicalDateString }, { getTodayHabitBuckets }, { PomodoroRecordManager }] = await Promise.all([
+                const [habitData, holidayData, { getLogicalDateString }, { getTodayHabitBuckets }, { PomodoroRecordManager }] = await Promise.all([
                     (this.plugin as any).loadHabitData(),
+                    typeof (this.plugin as any).loadHolidayData === "function"
+                        ? (this.plugin as any).loadHolidayData()
+                        : Promise.resolve({}),
                     import("../../utils/dateUtils"),
                     import("../../utils/habitUtils"),
                     import("../dataManager/pomodoroRecord"),
@@ -924,6 +927,7 @@ export class MobileTaskShortcut {
                 const buckets = getTodayHabitBuckets(Object.values(habitData), today, {
                     getPomodoroFocusMinutes: (habitId, date) =>
                         PomodoroRecordManager.getInstance(this.plugin).getEventFocusTime(habitId, date) || 0,
+                    holidayData: holidayData || {},
                 });
                 return buckets.pendingHabits.length;
             } catch (error) {
