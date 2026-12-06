@@ -1837,7 +1837,6 @@
 #habitEditSingleEntryContainer,
 .status-manage-dialog,
 .project-dialog,
-.category-manage-dialog,
 .category-select-dialog,
 .nl-dialog,
 .quick-reminder-dialog,
@@ -2542,13 +2541,43 @@
 }
 
 // 分类管理对话框样式
+.category-manage-dialog-host {
+    .b3-dialog__container {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+
+    .b3-dialog__body {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow: hidden;
+    }
+}
+
 .category-manage-dialog {
     display: flex;
-    overflow: auto;
     flex-direction: column;
+    flex: 1 1 auto;
+    height: 100%;
+    max-height: 100%;
+    min-height: 0;
+    overflow: hidden;
 
-    .b3-dialog__content {
+    > .b3-dialog__content {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
+        max-height: none;
+        overflow: hidden;
         padding: 16px;
+    }
+
+    > .b3-dialog__action {
+        flex-shrink: 0;
     }
 }
 
@@ -2558,11 +2587,18 @@
     margin-bottom: 16px;
     padding-bottom: 12px;
     border-bottom: 1px solid var(--b3-border-color);
+    flex-shrink: 0;
 }
 
 .categories-list {
-    max-height: 400px;
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
     overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
     padding: 8px;
 }
 

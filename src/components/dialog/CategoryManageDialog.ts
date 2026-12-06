@@ -1,4 +1,4 @@
-import { Dialog, showMessage, confirm, openEmoji } from "siyuan";
+import { Dialog, showMessage, confirm, openEmoji, getFrontend } from "siyuan";
 import { getDragHandleIcon } from "../../utils/dragHandleIcon";
 import { CategoryManager, Category } from "../dataManager/categoryManager";
 import { i18n } from "../../pluginInstance";
@@ -16,13 +16,22 @@ export class CategoryManageDialog {
         this.onUpdated = onUpdated;
     }
 
+    private isMobileClient(): boolean {
+        return getFrontend().endsWith("mobile") || Boolean(this.plugin?.isInMobileApp);
+    }
+
     public show() {
+        const isMobile = this.isMobileClient();
         this.dialog = new Dialog({
             title: i18n("categoryManagement"),
             content: this.createDialogContent(),
-            width: "500px",
-            height: "600px"
+            width: isMobile ? "min(500px, 92vw)" : "500px",
+            height: isMobile ? "min(85vh, 720px)" : "min(600px, calc(100vh - 48px))"
         });
+        this.dialog.element.classList.add("category-manage-dialog-host");
+        if (isMobile) {
+            this.dialog.element.classList.add("category-manage-dialog-host--mobile");
+        }
 
         this.bindEvents();
         this.renderCategories();
@@ -54,11 +63,47 @@ export class CategoryManageDialog {
                 </div>
             </div>
             <style>
-                .category-manage-dialog {
-                    max-height: 580px;
+                .category-manage-dialog-host .b3-dialog__container {
+                    display: flex;
+                    flex-direction: column;
+                    overflow: hidden;
                 }
-                
+
+                .category-manage-dialog-host .b3-dialog__body {
+                    display: flex;
+                    flex-direction: column;
+                    flex: 1 1 auto;
+                    min-height: 0;
+                    overflow: hidden;
+                }
+
+                .category-manage-dialog {
+                    display: flex;
+                    flex-direction: column;
+                    flex: 1 1 auto;
+                    height: 100%;
+                    max-height: 100%;
+                    min-height: 0;
+                    width: 100%;
+                    overflow: hidden;
+                }
+
+                .category-manage-dialog > .b3-dialog__content {
+                    display: flex;
+                    flex-direction: column;
+                    flex: 1 1 auto;
+                    min-height: 0;
+                    max-height: none;
+                    overflow: hidden;
+                    padding: 16px;
+                }
+
+                .category-manage-dialog .category-toolbar {
+                    flex-shrink: 0;
+                }
+
                 .category-drag-hint {
+                    flex-shrink: 0;
                     padding: 8px 16px;
                     background: rgba(52, 152, 219, 0.1);
                     border-radius: 4px;
@@ -67,10 +112,21 @@ export class CategoryManageDialog {
                     color: #666;
                     text-align: center;
                 }
-                
-                .categories-list {
-                    max-height: 400px;
+
+                .category-manage-dialog .categories-list {
+                    flex: 1 1 auto;
+                    min-height: 0;
+                    max-height: none;
                     overflow-y: auto;
+                    overflow-x: hidden;
+                    -webkit-overflow-scrolling: touch;
+                    overscroll-behavior: contain;
+                    touch-action: pan-y;
+                    padding: 4px 2px 12px;
+                }
+
+                .category-manage-dialog > .b3-dialog__action {
+                    flex-shrink: 0;
                 }
                 
                 .category-item {
@@ -85,6 +141,7 @@ export class CategoryManageDialog {
                     cursor: grab;
                     transition: all 0.2s ease;
                     position: relative;
+                    touch-action: pan-y;
                 }
                 
                 .category-item:hover {
@@ -131,12 +188,21 @@ export class CategoryManageDialog {
                     display: flex;
                     align-items: center;
                     flex: 1;
+                    min-width: 0;
                 }
-                
+
                 .category-visual {
                     display: flex;
                     align-items: center;
                     margin-right: 12px;
+                    flex-shrink: 0;
+                }
+
+                .category-name {
+                    min-width: 0;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
                 }
                 
                 .category-icon {
@@ -154,13 +220,15 @@ export class CategoryManageDialog {
                 .category-actions {
                     display: flex;
                     gap: 4px;
+                    flex-shrink: 0;
                 }
-                
+
                 .category-move-actions {
                     display: flex;
                     flex-direction: column;
                     gap: 2px;
                     margin-left: 8px;
+                    flex-shrink: 0;
                 }
                 
                 .category-move-actions .b3-button {
@@ -174,20 +242,42 @@ export class CategoryManageDialog {
                     height: 14px;
                 }
                 
+                .category-manage-dialog-host--mobile .category-drag-hint,
+                .category-manage-dialog-host--mobile .category-drag-handle {
+                    display: none;
+                }
+
+                .category-manage-dialog-host--mobile .category-item {
+                    cursor: default;
+                }
+
                 /* 移动端适配 */
                 @media (max-width: 768px) {
-                    .category-item {
-                        padding: 10px 12px;
+                    .category-manage-dialog > .b3-dialog__content {
+                        padding: 12px;
                     }
-                    
+
+                    .category-manage-dialog .category-toolbar {
+                        margin-bottom: 10px;
+                        padding-bottom: 10px;
+                    }
+
+                    .category-item {
+                        padding: 8px 10px;
+                    }
+
                     .category-drag-handle {
                         margin-right: 8px;
                     }
-                    
+
+                    .category-visual {
+                        margin-right: 8px;
+                    }
+
                     .category-move-actions {
                         margin-left: 4px;
                     }
-                    
+
                     .category-move-actions .b3-button {
                         padding: 4px 8px;
                         min-height: 28px;
@@ -234,6 +324,7 @@ export class CategoryManageDialog {
     private async renderCategories() {
         const categoriesList = this.dialog.element.querySelector('#categoriesList') as HTMLElement;
         if (!categoriesList) return;
+        const prevScrollTop = categoriesList.scrollTop;
 
         try {
             const categories = await this.categoryManager.loadCategories();
@@ -243,6 +334,7 @@ export class CategoryManageDialog {
                 const categoryEl = this.createCategoryElement(category);
                 categoriesList.appendChild(categoryEl);
             });
+            categoriesList.scrollTop = prevScrollTop;
         } catch (error) {
             console.error("Failed to load categories. Please try again.", error);
             categoriesList.innerHTML = `<div class="category-error">${i18n("loadCategoriesFailed")}</div>`;
@@ -250,9 +342,10 @@ export class CategoryManageDialog {
     }
 
     private createCategoryElement(category: Category): HTMLElement {
+        const isMobile = this.isMobileClient();
         const categoryEl = document.createElement('div');
         categoryEl.className = 'category-item';
-        categoryEl.draggable = true;
+        categoryEl.draggable = !isMobile;
         categoryEl.dataset.categoryId = category.id;
         categoryEl.innerHTML = `
             <div class="category-drag-handle ariaLabel" aria-label="${i18n("dragToSort")}">${getDragHandleIcon()}</div>
@@ -283,8 +376,10 @@ export class CategoryManageDialog {
             </div>
         `;
 
-        // 绑定拖拽事件
-        this.bindDragEvents(categoryEl, category);
+        // 桌面端绑定 HTML5 拖拽事件；移动端禁用原生 draggable 避免干扰列表滑动（使用上下箭头按钮排序）
+        if (!isMobile) {
+            this.bindDragEvents(categoryEl, category);
+        }
 
         // 绑定操作事件
         const editBtn = categoryEl.querySelector('[data-action="edit"]') as HTMLButtonElement;
