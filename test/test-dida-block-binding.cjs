@@ -30,6 +30,7 @@ function fixture() {
     let loseNextCompletionResponse = false;
     let failNextProjectRead = false;
     let createdSortOrder;
+    let ignoreNextParentUpdate = false;
 
     const fetch = async (url, { method, body }) => {
         const endpoint = new URL(url).pathname.replace('/open/v1', '');
@@ -91,6 +92,10 @@ function fixture() {
         nextWriteStatus = 200;
         if (status !== 200) return Response.json({ errorMessage: 'Rate limit' }, { status });
         const id = payload.id || `remote-${remote.size + 1}`;
+        if (ignoreNextParentUpdate && payload.id && payload.parentId) {
+            ignoreNextParentUpdate = false;
+            return Response.json(remote.get(id));
+        }
         const task = { ...remote.get(id), ...payload, id, projectId: 'list' };
         if (!payload.id && createdSortOrder !== undefined) task.sortOrder = createdSortOrder;
         remote.set(id, task);
@@ -168,6 +173,7 @@ function fixture() {
         loseNextCompletionResponse: () => { loseNextCompletionResponse = true; },
         failNextProjectRead: () => { failNextProjectRead = true; },
         setCreatedSortOrder: value => { createdSortOrder = value; },
+        ignoreNextParentUpdate: () => { ignoreNextParentUpdate = true; },
     };
 }
 
@@ -222,6 +228,63 @@ test('父任务从订阅移除后，新建入口不会把子任务误建成顶�
         id: 'local-child', parentId: parent.id, title: '新子任务',
     }), /parent task is unavailable/);
     assert.equal(f.writes.length, 0);
+});
+
+test('调整滴答任务的父任务时使用原任务 ID，同步后保留新层级和任务内容', async () => {
+    const f = fixture();
+    f.remote.set('parent', { id: 'parent', projectId: 'list', title: '父任务' });
+    f.remote.set('old-parent', { id: 'old-parent', projectId: 'list', title: '旧父任务' });
+    f.remote.set('child', { id: 'child', projectId: 'list', parentId: 'old-parent', title: '原任务', content: '备注' });
+    f.remote.set('grandchild', { id: 'grandchild', projectId: 'list', parentId: 'child', title: '已有子任务' });
+    await f.sync();
+    const child = f.get('child');
+    const parent = f.get('parent');
+    const storedChild = { ...child };
+    delete storedChild.isSubscribed;
+    delete storedChild.subscriptionId;
+    delete storedChild.subscriptionType;
+    f.seedStoredTask(storedChild);
+    await Promise.all([
+        f.api.setDidaSubscriptionTaskParent(f.plugin, child, parent),
+        f.api.setDidaSubscriptionTaskParent(f.plugin, child, parent),
+    ]);
+    assert.deepEqual(f.writes, [{ id: 'child', projectId: 'list', parentId: 'parent' }]);
+    await f.save({ ...child, title: '更新标题' });
+    assert.equal(f.get('child').parentId, parent.id);
+    assert.equal(f.get('child').didaParentTaskId, parent.didaTaskId);
+    await f.sync();
+    assert.equal(f.get('child').id, child.id);
+    assert.equal(f.get('child').parentId, parent.id);
+    assert.equal(f.get('grandchild').parentId, child.id);
+    assert.equal(f.get('child').note, '备注');
+    assert.equal(f.get('child').title, '更新标题');
+    assert.deepEqual(await f.plugin.loadReminderData(), {});
+});
+
+test('拖拽拒绝循环、失效的目标和跨清单关系，远端失败时保留原层级', async () => {
+    const f = fixture();
+    f.remote.set('parent', { id: 'parent', projectId: 'list', title: '父任务' });
+    f.remote.set('target', { id: 'target', projectId: 'list', title: '目标任务' });
+    f.remote.set('child', { id: 'child', projectId: 'list', parentId: 'parent', title: '原任务' });
+    await f.sync();
+    const child = f.get('child');
+    const parent = f.get('parent');
+    const target = f.get('target');
+    const setParent = (source, destination) => f.api.setDidaSubscriptionTaskParent(f.plugin, source, destination);
+    await assert.rejects(setParent(parent, child), /descendant/);
+    await assert.rejects(setParent(child, { ...target, didaProjectId: 'other' }), /same list/);
+    await assert.rejects(setParent(child, { ...target, id: 'missing' }), /unavailable/);
+    f.subscription.readonly = true;
+    await assert.rejects(setParent(child, target), /subscription is not editable/);
+    f.subscription.readonly = false;
+    assert.equal(f.writes.length, 0);
+
+    f.rateLimitNextWrite();
+    await assert.rejects(setParent(child, target), { status: 429 });
+    assert.equal(f.get('child').parentId, parent.id);
+    f.ignoreNextParentUpdate();
+    await assert.rejects(setParent(child, target), /did not confirm/);
+    assert.equal(f.get('child').parentId, parent.id);
 });
 
 test('看板右键为可写滴答任务打开子任务编辑，保存后写回父任务所在清单', async () => {

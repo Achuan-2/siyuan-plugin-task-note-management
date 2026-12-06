@@ -875,6 +875,30 @@ export async function createDidaTask(
     };
 }
 
+export async function updateDidaTaskParent(
+    subscription: IcsSubscription,
+    task: { didaTaskId: string; didaProjectId: string; didaEtag?: string; sort?: number },
+    parentId: string,
+): Promise<{ didaEtag?: string; sort?: number }> {
+    const token = subscription.didaToken || '';
+    const taskId = encodeURIComponent(task.didaTaskId);
+    let updated = await didaRequest<DidaApiTask | null>(token, `/task/${taskId}`, {
+        method: 'POST',
+        body: { id: task.didaTaskId, projectId: task.didaProjectId, parentId },
+    });
+    if (updated?.parentId !== parentId) {
+        const projectId = encodeURIComponent(task.didaProjectId);
+        updated = await didaRequest<DidaApiTask | null>(token, `/project/${projectId}/task/${taskId}`);
+    }
+    if (updated?.parentId !== parentId) {
+        throw new Error('Dida365 did not confirm the parent task');
+    }
+    return {
+        didaEtag: updated.etag ?? task.didaEtag,
+        sort: getLocalDidaTaskSort(updated.sortOrder) ?? task.sort,
+    };
+}
+
 export async function updateDidaTask(
     subscription: IcsSubscription,
     currentTask: any,

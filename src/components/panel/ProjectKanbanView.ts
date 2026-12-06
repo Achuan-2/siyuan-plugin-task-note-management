@@ -49,7 +49,7 @@ import { SubtasksDialog } from "../dialog/SubtasksDialog";
 import { buildQuickDateMenuItems, openQuickDateEditDialog } from "../menu/QuickDateMenu";
 import { createStatusMenuIcon } from "../menu/StatusMenu";
 import { BlockBindingDialog } from "../dialog/BlockBindingDialog";
-import { canCreateDidaSubtasks, getAllReminders, getEditableSubscriptionProjectIds, isWritableSubscriptionType, saveReminders, loadSubscriptions, syncSubscription, deleteSubscriptionReminderTask, deleteDidaSubscriptionTasks } from '../../utils/icsSubscription';
+import { canCreateDidaSubtasks, canSetDidaTaskParent, getAllReminders, getEditableSubscriptionProjectIds, isWritableSubscriptionType, saveReminders, loadSubscriptions, syncSubscription, deleteSubscriptionReminderTask, deleteDidaSubscriptionTasks, setDidaSubscriptionTaskParent } from '../../utils/icsSubscription';
 import { collectTaskDeletionIds } from '../../utils/taskTreeDeletion';
 import { VipManager } from "../vip/vip";
 
@@ -8810,7 +8810,7 @@ export class ProjectKanbanView {
                                     this.updateIndicator('none', null, null);
                                 }
                             } else if (isInParentChildZone) {
-                                if (canSetParentChild || isStructuralChange) {
+                                if (canSetParentChild || (isStructuralChange && !this.involvesDidaTask(this.draggedTask, targetTask))) {
                                     e.preventDefault();
                                     if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
                                     this.updateIndicator('parentChild', taskEl, 'middle');
@@ -8932,7 +8932,7 @@ export class ProjectKanbanView {
                             } else if (isInParentChildZone) {
                                 if (canSetParentChild) {
                                     this.handleParentChildDrop(targetTask);
-                                } else if (canSort || isStructuralChange) {
+                                } else if (!this.involvesDidaTask(this.draggedTask, targetTask) && (canSort || isStructuralChange)) {
                                     this.handleSortDrop(targetTask, e);
                                 }
                             }
@@ -9154,7 +9154,7 @@ export class ProjectKanbanView {
             if (!this.isDragging || !this.draggedTask || this.draggedTask.id === task.id) return;
             // ... internal task drag logic ...
             // 仅允许子任务拖拽到父任务上边缘
-            if (task.id === this.draggedTask.parentId) {
+            if (task.id === this.draggedTask.parentId && !this.involvesDidaTask(this.draggedTask, task)) {
                 const rect = element.getBoundingClientRect();
                 const offsetY = e.clientY - rect.top;
                 if (offsetY < 16) { // 上边缘区域
@@ -9208,7 +9208,7 @@ export class ProjectKanbanView {
             }
 
             if (!this.isDragging || !this.draggedTask || this.draggedTask.id === task.id) return;
-            if (task.id === this.draggedTask.parentId) {
+            if (task.id === this.draggedTask.parentId && !this.involvesDidaTask(this.draggedTask, task)) {
                 const rect = element.getBoundingClientRect();
                 const offsetY = e.clientY - rect.top;
                 if (offsetY < 16) {
@@ -12857,11 +12857,13 @@ export class ProjectKanbanView {
         const rect = element.getBoundingClientRect();
         const edge = point.clientY <= rect.top + rect.height * 0.2 || point.clientY >= rect.bottom - rect.height * 0.2;
         const insertBefore = point.clientY < rect.top + rect.height / 2;
-        const canChangeRelation = !source.isSubscribed && !target.isSubscribed && !source.isRepeatInstance && !target.isRepeatInstance;
-        if (!edge && canChangeRelation && this.canSetAsParentChild(source, target)) {
+        const involvesDida = this.involvesDidaTask(source, target);
+        const canChangeLocalRelation = !source.isSubscribed && !target.isSubscribed && !source.isRepeatInstance && !target.isRepeatInstance;
+        if (!edge && (canChangeLocalRelation || involvesDida) && this.canSetAsParentChild(source, target)) {
             return { source, target, element, insertBefore, action: 'parent' as const };
         }
-        if (edge && canChangeRelation && this.canBecomeSiblingOf(source, target)) {
+        if (!edge && involvesDida) return null;
+        if (edge && canChangeLocalRelation && this.canBecomeSiblingOf(source, target)) {
             return { source, target, element, insertBefore, action: 'sibling' as const };
         }
         const targetStatus = this.kanbanMode === 'custom'
@@ -12981,6 +12983,10 @@ export class ProjectKanbanView {
         return false;
     }
 
+    private involvesDidaTask(source: any, target: any): boolean {
+        return source?.subscriptionType === 'dida' || target?.subscriptionType === 'dida';
+    }
+
     /**
      * Checks if a dragged task can become a sibling of a target task.
      * This is true if the target is a subtask and the dragged task is not an ancestor of the target.
@@ -12990,6 +12996,7 @@ export class ProjectKanbanView {
      */
     private canBecomeSiblingOf(draggedTask: any, targetTask: any): boolean {
         if (!draggedTask || !targetTask) return false;
+        if (this.involvesDidaTask(draggedTask, targetTask)) return false;
 
         // Either the target task must be a subtask, OR the dragged task is a subtask moving to top level.
         if (!targetTask.parentId && !draggedTask.parentId) return false;
@@ -13021,8 +13028,7 @@ export class ProjectKanbanView {
         // 不能将任务拖拽到自己身上
         if (draggedTask.id === targetTask.id) return false;
 
-        // 订阅任务不支持设置父子关系
-        if (draggedTask.isSubscribed || targetTask.isSubscribed) return false;
+        if ((draggedTask.isSubscribed || targetTask.isSubscribed) && !canSetDidaTaskParent(draggedTask, targetTask)) return false;
 
         // 如果两个任务都是子任务且属于同一个父任务，不显示父子关系提示
         // （应该显示排序提示）
@@ -13189,13 +13195,13 @@ export class ProjectKanbanView {
      * @param targetTask 目标任务（将成为父任务）
      */
     private async handleParentChildDrop(targetTask: any) {
-        if (!this.draggedTask) return;
-        console.log('[Kanban] handleParentChildDrop:', { dragged: this.draggedTask.id, target: targetTask.id });
+        const childTask = this.draggedTask;
+        if (!childTask) return;
         try {
-            await this.setParentChildRelation(this.draggedTask, targetTask);
-            showMessage(i18n("taskSetAsSubtask", { childTitle: this.draggedTask.title, parentTitle: targetTask.title }));
+            await this.setParentChildRelation(childTask, targetTask);
+            showMessage(i18n("taskSetAsSubtask", { childTitle: childTask.title, parentTitle: targetTask.title }));
         } catch (error) {
-            // showMessage("设置父子任务关系失败");
+            showMessage(i18n('setParentChildFailed'), 3000, 'error');
         }
     }
 
@@ -13206,6 +13212,15 @@ export class ProjectKanbanView {
      */
     private async setParentChildRelation(childTask: any, parentTask: any) {
         try {
+            if (this.involvesDidaTask(childTask, parentTask)) {
+                await setDidaSubscriptionTaskParent(this.plugin, childTask, parentTask);
+                this.reminderData = null;
+                this.collapsedTasks.delete(parentTask.id);
+                this.taskCollapseOverrides.set(parentTask.id, false);
+                this.dispatchReminderUpdate(true);
+                await this.queueLoadTasks();
+                return;
+            }
             const reminderData = await this.getReminders();
 
             if (!reminderData[childTask.id]) {

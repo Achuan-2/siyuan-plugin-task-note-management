@@ -12,11 +12,19 @@ const compile = source => ts.transpileModule(source, {
 const filename = 'src/components/panel/ProjectKanbanView.ts';
 const source = ts.createSourceFile(filename, fs.readFileSync(path.join(rootPath, filename), 'utf8'), ts.ScriptTarget.Latest, true);
 const names = ['ensureMobileTaskDrag', 'getMobileTaskDropTarget', 'handleMobileTaskDrop', 'scrollMobileTaskDrag',
-    'getTaskFromElement', 'canDropForSort', 'canBecomeSiblingOf', 'canSetAsParentChild', 'isDescendant',
-    'setParentChildRelation', 'handleBecomeSiblingDrop', 'reorderTasks', 'getAllDescendantIds', 'destroy'];
+    'getTaskFromElement', 'canDropForSort', 'involvesDidaTask', 'canBecomeSiblingOf', 'canSetAsParentChild', 'isDescendant',
+    'setParentChildRelation', 'handleParentChildDrop', 'handleBecomeSiblingDrop', 'reorderTasks', 'getAllDescendantIds', 'destroy'];
 const methods = source.statements.find(node => ts.isClassDeclaration(node) && node.name.text === 'ProjectKanbanView').members
     .filter(node => names.includes(node.name?.getText(source))).map(node => node.getText(source)).join('\n');
 const boardCode = compile(`class Board { ${methods} }`) + ';return Board;';
+const subscriptionFile = 'src/utils/icsSubscription.ts';
+const subscriptionSource = ts.createSourceFile(subscriptionFile, fs.readFileSync(path.join(rootPath, subscriptionFile), 'utf8'), ts.ScriptTarget.Latest, true);
+const subscriptionFunctions = subscriptionSource.statements
+    .filter(node => ['canSetDidaTaskParent', 'canCreateDidaSubtasks', 'isWritableSubscriptionType'].includes(node.name?.getText(subscriptionSource)))
+    .map(node => node.getText(subscriptionSource).replace(/^export /, '')).join('\n');
+const { canSetDidaTaskParent, isWritableSubscriptionType } = new Function(
+    compile(subscriptionFunctions) + ';return { canSetDidaTaskParent, isWritableSubscriptionType };',
+)();
 
 class Target extends EventTarget {
     listeners = new Set();
@@ -103,16 +111,21 @@ function environment(initialTasks = ['a', 'b', 'c'].map((id, index) => ({ id, ti
         return exports;
     }
     const { LongPressTaskDrag } = load('src/utils/longPressTaskDrag.ts');
-    const state = { data: Object.fromEntries(initialTasks.map(task => [task.id, clone(task)])), writes: 0, errors: [], messages: [], indicator: null };
+    const state = { data: Object.fromEntries(initialTasks.map(task => [task.id, clone(task)])), writes: 0, didaMoves: [], errors: [], messages: [], indicator: null };
     const saveReminders = async (_plugin, data) => { state.data = clone(data); state.writes++; };
+    const setDidaSubscriptionTaskParent = async (_plugin, child, parent) => {
+        state.didaMoves.push({ child: child.didaTaskId, parent: parent.didaTaskId });
+        state.data[child.id].parentId = parent.id;
+    };
     const Board = new Function('LongPressTaskDrag', 'document', 'getComputedStyle', 'saveReminders', 'i18n', 'showMessage', 'console',
-        'getLogicalDateString', 'getLocalDateTimeString', boardCode)(
+        'getLogicalDateString', 'getLocalDateTimeString', 'canSetDidaTaskParent', 'isWritableSubscriptionType', 'setDidaSubscriptionTaskParent', boardCode)(
         LongPressTaskDrag, document, element => element.computed, saveReminders, key => key, message => state.messages.push(message),
         { error: (...args) => state.errors.push(args), log() {}, warn: (...args) => state.errors.push(args) },
-        () => '2026-11-12', () => '2026-11-12 12:00:00',
+        () => '2026-11-12', () => '2026-11-12 12:00:00', canSetDidaTaskParent, isWritableSubscriptionType, setDidaSubscriptionTaskParent,
     );
     const board = Object.assign(new Board(), {
         container: root, tasks: clone(initialTasks), projectId: 'project', kanbanMode: 'status', plugin: {},
+        collapsedTasks: new Set(), taskCollapseOverrides: new Map(),
         getReminders: async () => clone(state.data),
         getTaskStatus: task => task.completed ? 'completed' : task.kanbanStatus || 'doing',
         queueLoadTasks: async () => { board.tasks = clone(Object.values(state.data)); },
@@ -260,6 +273,41 @@ test('多选与加载中不能启动拖动，订阅任务和重复实例不设�
         const target = f.board.getMobileTaskDropTarget(f.board.tasks[0], { clientX: 100, clientY: 200 });
         assert.notEqual(target?.action, 'parent');
         assert.notEqual(target?.action, 'sibling');
+    }
+});
+
+function didaTask(id, overrides = {}) {
+    return {
+        id, title: id, isSubscribed: true, subscriptionType: 'dida', caldavEditable: true,
+        subscriptionId: 'subscription', didaTaskId: `remote-${id}`, didaProjectId: 'list', ...overrides,
+    };
+}
+
+test('同一滴答清单支持桌面及触屏将任务拖到父任务中间', async () => {
+    const expectedMoves = [{ child: 'remote-a', parent: 'remote-b' }];
+    const desktop = environment([didaTask('a'), didaTask('b')]);
+    const [source, target] = desktop.board.tasks;
+    desktop.board.draggedTask = source;
+    assert.equal(desktop.board.canSetAsParentChild(source, target), true);
+    const dropping = desktop.board.handleParentChildDrop(target);
+    desktop.board.draggedTask = null;
+    await dropping;
+    assert.deepEqual(desktop.state.didaMoves, expectedMoves);
+    assert.deepEqual(desktop.state.messages, ['taskSetAsSubtask']);
+    assert.equal(desktop.state.writes, 0);
+
+    const mobile = environment([didaTask('a'), didaTask('b')]);
+    mobile.send('touchstart'); mobile.advance(460); mobile.send('touchmove', { y: 200 }); mobile.frame();
+    assert.deepEqual(mobile.state.indicator, { type: 'parentChild', id: 'b', position: 'middle' });
+    mobile.send('touchend', { y: 200 }); await mobile.settle();
+    assert.deepEqual(mobile.state.didaMoves, expectedMoves);
+    assert.equal(mobile.state.writes, 0);
+
+    const invalidTargets = [didaTask('b', { didaProjectId: 'other' }), didaTask('b', { caldavEditable: false }), { id: 'b' }];
+    for (const invalidTarget of invalidTargets) {
+        const f = environment([didaTask('a'), invalidTarget]);
+        assert.equal(f.board.canSetAsParentChild(...f.board.tasks), false);
+        assert.equal(f.board.getMobileTaskDropTarget(f.board.tasks[0], { clientX: 100, clientY: 200 }), null);
     }
 });
 

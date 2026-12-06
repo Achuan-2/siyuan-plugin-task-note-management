@@ -9,6 +9,7 @@ import {
     hasDidaRemoteTaskChanged,
     syncDidaProjectGroups,
     updateDidaTask,
+    updateDidaTaskParent,
     type DidaRemoteTaskEvent,
     type DidaSelectedProject,
 } from './didaSubscription';
@@ -524,6 +525,51 @@ export function canCreateDidaSubtasks(parent: any): boolean {
         parent.caldavEditable === true && Boolean(parent.subscriptionId && parent.didaTaskId && parent.didaProjectId);
 }
 
+export function canSetDidaTaskParent(child: any, parent: any): boolean {
+    return canCreateDidaSubtasks(child) && canCreateDidaSubtasks(parent) &&
+        child.didaTaskId !== parent.didaTaskId && child.subscriptionId === parent.subscriptionId &&
+        child.didaProjectId === parent.didaProjectId;
+}
+
+export async function setDidaSubscriptionTaskParent(plugin: any, child: any, parent: any): Promise<void> {
+    if (!canSetDidaTaskParent(child, parent)) {
+        throw new Error('Dida365 tasks must be editable and belong to the same list');
+    }
+    await runDidaSubscriptionOperation(plugin, child.subscriptionId, async () => {
+        const { subscriptions } = await loadSubscriptions(plugin);
+        const subscription = subscriptions[child.subscriptionId];
+        if (!subscription?.enabled || !isDidaSubscription(subscription) || !isSubscriptionEditable(subscription)) {
+            throw new Error('The Dida365 subscription is not editable');
+        }
+
+        const tasks = await loadSubscriptionTasks(plugin, subscription.id);
+        const currentChild = tasks[child.id];
+        const currentParent = tasks[parent.id];
+        const subscriptionFields = {
+            isSubscribed: true, subscriptionType: 'dida', subscriptionId: subscription.id, caldavEditable: true,
+        };
+        if (!currentChild || currentChild.manualDelete || currentChild.didaTaskId !== child.didaTaskId ||
+            !currentParent || currentParent.manualDelete || currentParent.didaTaskId !== parent.didaTaskId ||
+            !canSetDidaTaskParent({ ...currentChild, ...subscriptionFields }, { ...currentParent, ...subscriptionFields })) {
+            throw new Error('The Dida365 task or parent is unavailable in this list');
+        }
+
+        const hierarchy = new TaskHierarchyIndex<any>(Object.values(tasks));
+        if (hierarchy.descendantIds(child.id).includes(parent.id)) {
+            throw new Error('Cannot move a Dida365 task under its descendant');
+        }
+        const parentId = currentParent.didaTaskId;
+        if (currentChild.parentId === parent.id && currentChild.didaParentTaskId === parentId) return;
+
+        const remoteFields = currentChild.didaParentTaskId === parentId
+            ? {} : await updateDidaTaskParent(subscription, currentChild, parentId);
+        await saveSubscriptionTasks(plugin, subscription.id, {
+            ...tasks,
+            [child.id]: { ...currentChild, ...remoteFields, parentId: parent.id, didaParentTaskId: parentId },
+        });
+    });
+}
+
 async function createSubscribedDidaTask(plugin: any, subscription: IcsSubscription, task: any, parent: any) {
     const created = await createDidaTask(subscription, task, parent, plugin);
     return {
@@ -765,8 +811,14 @@ async function saveSubscriptionReminderTasksInternal(
     
     // Merge the incoming updates (nextTasks) into the full list of current tasks
     const mergedTasks = { ...(currentTasks || {}) };
+    const isDida = isDidaSubscription(subscription);
     Object.keys(nextTasks || {}).forEach(id => {
-        mergedTasks[id] = nextTasks[id];
+        const current = currentTasks?.[id];
+        const next = nextTasks[id];
+        // 已同步任务的父子关系由滴答写回路径维护，普通任务保存可能携带拖拽前的快照。
+        mergedTasks[id] = isDida && current?.didaTaskId && current.didaTaskId === next?.didaTaskId
+            ? { ...next, parentId: current.parentId, didaParentTaskId: current.didaParentTaskId }
+            : next;
     });
 
     let tasksToSave = mergedTasks;
@@ -774,7 +826,7 @@ async function saveSubscriptionReminderTasksInternal(
 
     if (isCalDavSubscription(subscription)) {
         tasksToSave = await syncCalDavTaskChanges(subscription, currentTasks, tasksToSave, touchedIds);
-    } else if (isDidaSubscription(subscription)) {
+    } else if (isDida) {
         didaResult = await syncDidaTaskChanges(plugin, subscription, currentTasks, tasksToSave, touchedIds);
         tasksToSave = didaResult.tasks;
     }
@@ -786,7 +838,7 @@ async function saveSubscriptionReminderTasksInternal(
         )
     ) {
         await saveSubscriptionTasks(plugin, subscription.id, tasksToSave);
-        if (isDidaSubscription(subscription)) await refreshDidaBlockBindings(plugin, currentTasks, tasksToSave);
+        if (isDida) await refreshDidaBlockBindings(plugin, currentTasks, tasksToSave);
     }
     if (didaResult?.refresh) await syncSubscriptionInternal(plugin, subscription);
     if (didaResult?.completionError) throw didaResult.completionError;
