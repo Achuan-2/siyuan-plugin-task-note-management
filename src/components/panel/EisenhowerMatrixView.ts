@@ -1,4 +1,4 @@
-import { renderTaskMetadataText } from "../render/taskMetadataIcons";
+import { renderTaskMetadataIcon, type TaskMetadataIcon } from "../render/taskMetadataIcons";
 import { createStatusMenuIcon } from "../menu/StatusMenu";
 import { saveExcludedTaskInstance } from "../../utils/taskInstanceActions";
 import { TaskActionUndo } from "../../utils/taskActionUndo";
@@ -14,6 +14,7 @@ import { compareTaskCategories, compareTaskCompletedTime, compareTaskCreatedTime
 import { BlockBindingDialog } from "../dialog/BlockBindingDialog";
 import { PomodoroTimer } from "./PomodoroTimer";
 import { PomodoroManager } from "../dataManager/pomodoroManager";
+import { PomodoroRecordManager, type PomodoroStats } from "../dataManager/pomodoroRecord";
 import { colorWithOpacity } from "../../utils/uiUtils";
 import { getLuteInstance } from "../../utils/luteSingleton";
 import { showMessage, confirm, Menu, Dialog, platformUtils, getBackend, getFrontend } from "siyuan";
@@ -24,8 +25,9 @@ import { getSolarDateLunarString } from "../../utils/lunarUtils";
 import { generateRepeatInstancesWithFutureGuarantee, getRepeatInstanceOriginalKey, isRepeatInstanceCompleted, getRepeatInstanceCompletedTime, setRepeatInstanceCompletion, setRepeatInstanceOverride, getRepeatInstanceState, getRepeatDescription, generateSubtreeInstances } from "../dataManager/repeatUtils";
 import { createPomodoroStartSubmenu } from "@/utils/pomodoroPresets";
 import { shouldTreatStartDateOnlyAsOverdue } from "../../utils/startDateOverdue";
-import { shouldSkipReminderOnDate, type HolidayData } from "../../utils/reminderSkipDate";
+import type { HolidayData } from "../../utils/reminderSkipDate";
 import { resolveExpandedInstanceNoteFields } from "../../utils/taskNoteStorage";
+import { TaskHierarchyIndex } from "../../utils/taskHierarchy";
 interface QuadrantTask {
     id: string;
     title: string;
@@ -61,7 +63,7 @@ interface QuadrantTask {
 interface Quadrant {
     key: string;
     title: string;
-    description: string;
+    icon: TaskMetadataIcon;
     color: string;
     tasks: QuadrantTask[];
 }
@@ -75,7 +77,10 @@ export class EisenhowerMatrixView {
     private categoryManager: CategoryManager;
     private quadrants: Quadrant[];
     private allTasks: QuadrantTask[] = [];
+    private taskHierarchy = new TaskHierarchyIndex<QuadrantTask>([]);
     private filteredTasks: QuadrantTask[] = [];
+    private destroyed = false;
+    private taskLoadVersion = 0;
     private statusFilter: Set<string> = new Set();
     private reminderUpdatedHandler: (event?: CustomEvent) => void;
     private projectUpdatedHandler: (event?: CustomEvent) => void;
@@ -104,8 +109,6 @@ export class EisenhowerMatrixView {
     // 全局番茄钟管理器
     private pomodoroManager = PomodoroManager.getInstance();
     private lute: any;
-    private reminderSkipSettings: any = {};
-    private reminderSkipHolidayData: HolidayData = {};
 
     constructor(container: HTMLElement, plugin: any) {
         this.container = container;
@@ -141,28 +144,28 @@ export class EisenhowerMatrixView {
             {
                 key: 'important-urgent',
                 title: i18n('quadrantImportantUrgent'),
-                description: i18n('quadrantImportantUrgentDesc'),
+                icon: 'flame',
                 color: '#e74c3c',
                 tasks: []
             },
             {
                 key: 'important-not-urgent',
                 title: i18n('quadrantImportantNotUrgent'),
-                description: i18n('quadrantImportantNotUrgentDesc'),
+                icon: 'calendar',
                 color: '#3498db',
                 tasks: []
             },
             {
                 key: 'not-important-urgent',
                 title: i18n('quadrantNotImportantUrgent'),
-                description: i18n('quadrantNotImportantUrgentDesc'),
+                icon: 'alarm',
                 color: '#f39c12',
                 tasks: []
             },
             {
                 key: 'not-important-not-urgent',
                 title: i18n('quadrantNotImportantNotUrgent'),
-                description: i18n('quadrantNotImportantNotUrgentDesc'),
+                icon: 'habit',
                 color: '#95a5a6',
                 tasks: []
             }
@@ -170,15 +173,11 @@ export class EisenhowerMatrixView {
     }
 
     async initialize() {
-        await this.projectManager.initialize();
-        await this.categoryManager.initialize();
-        await this.loadSortSettings();
-        await this.loadCriteriaSettings();
-        await this.loadFilterSettings();
         this.setupUI();
+        await Promise.all([this.categoryManager.initialize(), this.loadTasks(false, true)]);
+        if (this.destroyed) return;
         this.updateSortButtonTitle();
         this.updateKanbanStatusFilterButton();
-        await this.loadTasks();
         this.renderMatrix();
         this.setupEventListeners();
     }
@@ -242,12 +241,13 @@ export class EisenhowerMatrixView {
         header.className = 'quadrant-header';
         header.style.backgroundColor = quadrant.color;
         header.innerHTML = `
-            <div class="quadrant-title" style="color: white">${renderTaskMetadataText(quadrant.title)}</div>
+            <div class="quadrant-title">${renderTaskMetadataIcon(quadrant.icon, 16)}</div>
             <button class="b3-button b3-button--outline add-task-btn" data-quadrant="${quadrant.key}">
                 <svg class="b3-button__icon"><use xlink:href="#iconAdd"></use></svg>
                 ${i18n("newTask")}
             </button>
         `;
+        header.querySelector('.quadrant-title')!.append(document.createTextNode(quadrant.title));
 
         const content = document.createElement('div');
         content.className = 'quadrant-content';
@@ -262,44 +262,25 @@ export class EisenhowerMatrixView {
         return quadrantEl;
     }
 
-    private async refreshReminderSkipDateContext(): Promise<void> {
+    private async loadTasks(force: boolean = false, initial = false) {
+        const loadVersion = ++this.taskLoadVersion;
         try {
-            this.reminderSkipSettings = typeof this.plugin?.loadSettings === 'function'
-                ? await this.plugin.loadSettings()
-                : this.plugin?.settings || {};
-        } catch (error) {
-            console.warn("EisenhowerMatrixView: failed to load reminder skip settings", error);
-            this.reminderSkipSettings = this.plugin?.settings || {};
-        }
-
-        try {
-            this.reminderSkipHolidayData = await this.plugin?.loadHolidayData?.() || {};
-        } catch (error) {
-            console.warn("EisenhowerMatrixView: failed to load holiday data", error);
-            this.reminderSkipHolidayData = {};
-        }
-    }
-
-    private shouldDisplayRepeatInstance(instance: any, fallbackReminder?: any): boolean {
-        const reminder = fallbackReminder
-            ? { ...fallbackReminder, ...instance, repeat: fallbackReminder.repeat }
-            : instance;
-        return !shouldSkipReminderOnDate(
-            reminder,
-            instance?.date,
-            this.reminderSkipSettings || this.plugin?.settings,
-            this.reminderSkipHolidayData
-        );
-    }
-
-    private async loadTasks(force: boolean = false) {
-        try {
-            // 项目状态、名称等可能在其他视图中更新，这里先刷新项目缓存
-            await this.projectManager.loadProjects();
-            await this.refreshReminderSkipDateContext();
-            const reminderData = await getAllReminders(this.plugin, undefined, force, 'matrix');
+            const [reminderData, settings, holidayData] = await Promise.all([
+                getAllReminders(this.plugin, undefined, force, 'matrix'),
+                this.plugin.loadSettings().catch(error => {
+                    console.warn('Failed to load Eisenhower matrix settings:', error);
+                    return this.plugin.settings || {};
+                }),
+                this.plugin.loadHolidayData().catch(error => {
+                    console.warn('Failed to load holiday data:', error);
+                    return {} as HolidayData;
+                }),
+                this.projectManager.loadProjects(),
+            ]);
+            if (this.destroyed || loadVersion !== this.taskLoadVersion) return;
+            if (initial) this.applyMatrixSettings(settings || {});
             const today = getLogicalDateString();
-            this.allTasks = [];
+            const rawHierarchy = new TaskHierarchyIndex(Object.values<any>(reminderData));
 
             // 辅助函数：检查祖先是否已完成
             const isAncestorCompleted = (r: any): boolean => {
@@ -358,74 +339,33 @@ export class EisenhowerMatrixView {
                     const repeatInstances = generateRepeatInstancesWithFutureGuarantee(
                         reminder,
                         today,
-                        { isLunarRepeat, settings: this.reminderSkipSettings || this.plugin?.settings, holidayData: this.reminderSkipHolidayData }
+                        { isLunarRepeat, settings, holidayData: holidayData || {} }
                     );
 
-                    // 将实例分类为：过去未完成、今天未完成、未来未完成、未来已完成、过去已完成
-                    let pastIncompleteList: any[] = [];
-                    let todayIncompleteList: any[] = [];
-                    let futureIncompleteList: any[] = [];
-                    let futureCompletedList: any[] = [];
-                    let pastCompletedList: any[] = [];
+                    const pastIncompleteList: any[] = [];
+                    const todayIncompleteList: any[] = [];
+                    const futureIncompleteList: any[] = [];
 
-                    repeatInstances.forEach(instance => {
+                    for (const instance of repeatInstances) {
                         const originalKey = getRepeatInstanceOriginalKey(instance);
-
-                        // 对于所有重复事件，只添加实例，不添加原始任务
-                        const isInstanceCompleted = isRepeatInstanceCompleted(reminder, originalKey);
-
-                        // Calculate cutoff time for subtask generation filtering
-                        let cutoffTime: number | undefined;
-                        const realCompletedTimeStr = getRepeatInstanceCompletedTime(reminder, originalKey);
-
-                        if (realCompletedTimeStr) {
-                            cutoffTime = new Date(realCompletedTimeStr).getTime();
-                        } else if (isInstanceCompleted) {
-                            cutoffTime = new Date(`${instance.date}T23:59:59`).getTime();
-                        }
-
+                        if (isRepeatInstanceCompleted(reminder, originalKey)) continue;
+                        const completedTime = getRepeatInstanceCompletedTime(reminder, originalKey);
+                        const cutoffTime = completedTime ? new Date(completedTime).getTime() : undefined;
                         const instanceTask = {
                             ...reminder,
                             ...instance,
                             id: instance.instanceId,
                             isRepeatInstance: true,
-                            completed: isInstanceCompleted,
-                            // 为已完成的实例添加完成时间（用于排序）
-                            completedTime: isInstanceCompleted ? (realCompletedTimeStr || getLocalDateTimeString(new Date(instance.date))) : undefined
+                            completed: false,
+                            completedTime: undefined,
                         };
 
-                        // 按日期和完成状态分类
                         const dateComparison = compareDateStrings(instance.date, today);
-
-                        if (dateComparison < 0) {
-                            // 过去的日期
-                            if (isInstanceCompleted) {
-                                pastCompletedList.push(instanceTask);
-                                generateSubtreeInstances(reminder.id, instanceTask.id, instance.date, pastCompletedList, reminderData, cutoffTime);
-                            } else {
-                                pastIncompleteList.push(instanceTask);
-                                generateSubtreeInstances(reminder.id, instanceTask.id, instance.date, pastIncompleteList, reminderData, cutoffTime);
-                            }
-                        } else if (dateComparison === 0) {
-                            // 今天的日期（只收集未完成的）
-                            if (!isInstanceCompleted) {
-                                todayIncompleteList.push(instanceTask);
-                                generateSubtreeInstances(reminder.id, instanceTask.id, instance.date, todayIncompleteList, reminderData, cutoffTime);
-                            } else {
-                                pastCompletedList.push(instanceTask); // 今天已完成算作过去
-                                generateSubtreeInstances(reminder.id, instanceTask.id, instance.date, pastCompletedList, reminderData, cutoffTime);
-                            }
-                        } else {
-                            // 未来的日期
-                            if (isInstanceCompleted) {
-                                futureCompletedList.push(instanceTask);
-                                generateSubtreeInstances(reminder.id, instanceTask.id, instance.date, futureCompletedList, reminderData, cutoffTime);
-                            } else {
-                                futureIncompleteList.push(instanceTask);
-                                generateSubtreeInstances(reminder.id, instanceTask.id, instance.date, futureIncompleteList, reminderData, cutoffTime);
-                            }
-                        }
-                    });
+                        const target = dateComparison < 0 ? pastIncompleteList
+                            : dateComparison === 0 ? todayIncompleteList : futureIncompleteList;
+                        target.push(instanceTask);
+                        generateSubtreeInstances(reminder.id, instanceTask.id, instance.date, target, reminderData, cutoffTime, rawHierarchy);
+                    }
 
                     // 添加过去的未完成实例（含子任务 ghost）
                     allRemindersWithInstances.push(...pastIncompleteList);
@@ -457,27 +397,32 @@ export class EisenhowerMatrixView {
                         }
                     }
 
-                    // 注意：不再添加已完成的实例，按照用户要求隐藏已完成的实例
                 }
             }
 
-            // 过滤已归档分组的未完成任务
-            const filteredReminders = await this.filterArchivedGroupTasks(allRemindersWithInstances);
-
-            // 预加载项目分组信息
-            const projectIdsToFetch = new Set<string>();
-            filteredReminders.forEach((r: any) => { if (r.projectId) projectIdsToFetch.add(r.projectId); });
-            const projectGroupsMap = new Map<string, any[]>();
-
-            // 并行获取所有涉及项目的分组信息
-            await Promise.all(Array.from(projectIdsToFetch).map(async pid => {
-                try {
-                    const groups = await this.projectManager.getProjectCustomGroups(pid);
-                    projectGroupsMap.set(pid, groups);
-                } catch (e) {
-                    // ignore error
+            const projectsById = new Map(this.projectManager.getProjects().map(project => [project.id, project]));
+            const projectIds = new Set<string>(allRemindersWithInstances.map(reminder => reminder.projectId).filter(Boolean));
+            const archivedGroupIds = new Set<string>();
+            for (const projectId of projectIds) {
+                const groups = projectsById.get(projectId)?.customGroups;
+                if (!Array.isArray(groups)) continue;
+                for (const group of groups) {
+                    if (group?.archived) archivedGroupIds.add(group.id);
                 }
-            }));
+            }
+            const filteredReminders = allRemindersWithInstances.filter(reminder =>
+                reminder.completed || !archivedGroupIds.has(reminder.customGroupId)
+            );
+            const pomodoroManager = PomodoroRecordManager.getInstance(this.plugin);
+            const pomodoroStats = await this.loadPomodoroStats(pomodoroManager, filteredReminders, rawHierarchy.byId);
+            if (this.destroyed || loadVersion !== this.taskLoadVersion) return;
+
+            const remindersById = new Map<string, any>();
+            for (const reminder of allRemindersWithInstances) {
+                if (!remindersById.has(reminder.id)) remindersById.set(reminder.id, reminder);
+            }
+            const tasks: QuadrantTask[] = [];
+            const tasksById = new Map<string, QuadrantTask>();
 
             // 第二步：将提醒转换为 QuadrantTask
             for (const reminder of filteredReminders) {
@@ -497,12 +442,12 @@ export class EisenhowerMatrixView {
                 // 如果是子任务，继承父任务的象限
                 if (reminder?.parentId) {
                     // 先尝试从已加载的任务中找父任务
-                    const parentTask = this.allTasks.find(t => t.id === reminder.parentId);
+                    const parentTask = tasksById.get(reminder.parentId);
                     if (parentTask) {
                         quadrant = parentTask.quadrant!;
                     } else {
                         // 如果父任务还没加载，从allRemindersWithInstances中查找
-                        const parentReminder = allRemindersWithInstances.find(r => r.id === reminder.parentId);
+                        const parentReminder = remindersById.get(reminder.parentId);
                         if (parentReminder && parentReminder?.quadrant && this.isValidQuadrant(parentReminder.quadrant)) {
                             quadrant = parentReminder.quadrant;
                         } else {
@@ -553,23 +498,9 @@ export class EisenhowerMatrixView {
                     }
                 }
 
-                // 获取项目信息
-                let projectName = '';
-                let groupName = '';
-                if (reminder?.projectId) {
-                    const project = this.projectManager.getProjectById(reminder.projectId);
-                    projectName = project ? project.name : '';
-
-                    if (reminder?.customGroupId) {
-                        const groups = projectGroupsMap.get(reminder.projectId);
-                        if (groups) {
-                            const group = groups.find((g: any) => g.id === reminder.customGroupId);
-                            if (group) {
-                                groupName = group.name;
-                            }
-                        }
-                    }
-                }
+                const project = projectsById.get(reminder.projectId);
+                const groups = project?.customGroups;
+                const group = Array.isArray(groups) ? groups.find(group => group?.id === reminder.customGroupId) : undefined;
 
                 let taskSort = reminder?.sort || 0;
                 let originalReminder: any;
@@ -580,14 +511,15 @@ export class EisenhowerMatrixView {
                     }
                 }
 
+                const stats = pomodoroStats.get(reminder.id);
                 const task: QuadrantTask = {
                     id: reminder.id,
                     title: reminder?.title || i18n('unnamedNote'),
                     priority: reminder?.priority || 'none',
                     isUrgent,
                     projectId: reminder?.projectId,
-                    projectName,
-                    groupName,
+                    projectName: project?.name || '',
+                    groupName: group?.name || '',
                     completed: reminder?.completed || false,
                     date: reminder?.date,
                     time: reminder?.time,
@@ -597,8 +529,10 @@ export class EisenhowerMatrixView {
                     extendedProps: reminder,
                     quadrant,
                     parentId: reminder?.parentId,
-                    pomodoroCount: await this.getReminderPomodoroCount(reminder.id, reminder, reminderData),
-                    focusTime: await this.getReminderFocusTime(reminder.id, reminder, reminderData),
+                    pomodoroCount: reminder.isRepeatInstance
+                        ? pomodoroManager.getEventTotalPomodoroCount(reminder.id) : stats?.pomodoroCount ?? 0,
+                    focusTime: reminder.isRepeatInstance
+                        ? pomodoroManager.getEventTotalFocusTime(reminder.id) : stats?.focusTime ?? 0,
                     sort: taskSort,
                     createdTime: reminder?.createdTime || reminder?.createdAt,
                     endDate: reminder?.endDate,
@@ -611,109 +545,34 @@ export class EisenhowerMatrixView {
                     pinned: !!(reminder?.pinned || originalReminder?.pinned)
                 };
 
-                this.allTasks.push(task);
+                tasks.push(task);
+                if (!tasksById.has(task.id)) tasksById.set(task.id, task);
             }
 
             // 应用筛选并按象限分组任务
+            this.allTasks = tasks;
+            this.taskHierarchy = new TaskHierarchyIndex(tasks);
+            // 任务 ID 重复时，保持此前按列表顺序取首项的行为。
+            for (const [id, task] of tasksById) this.taskHierarchy.byId.set(id, task);
             this.applyFiltersAndGroup();
         } catch (error) {
+            if (this.destroyed || loadVersion !== this.taskLoadVersion) return;
             console.error("Failed to load tasks:", error);
             showMessage(i18n('loadTasksFailed'));
         }
     }
 
-    /**
-     * 获取提醒的番茄钟计数（支持重复实例的单独计数）
-     * @param reminderId 提醒ID
-     * @returns 番茄钟计数
-     */
-    private async getReminderPomodoroCount(reminderId: string, reminder?: any, reminderData?: any): Promise<number> {
+    private async loadPomodoroStats(
+        manager: PomodoroRecordManager, reminders: any[], remindersById: Map<string, any>,
+    ): Promise<Map<string, PomodoroStats>> {
         try {
-            const { PomodoroRecordManager } = await import("../dataManager/pomodoroRecord");
-            const pomodoroManager = PomodoroRecordManager.getInstance(this.plugin);
-            if (reminder && reminder.isRepeatInstance) {
-                return await pomodoroManager.getReminderPomodoroCount(reminderId);
-            }
-
-            let hasDescendants = false;
-            if (reminder && this.getAllDescendantIds) {
-                try {
-                    let rawData = reminderData;
-                    if (!rawData) {
-                        rawData = await getAllReminders(this.plugin);
-                    }
-                    const reminderMap = rawData instanceof Map ? rawData : new Map(Object.values(rawData || {}).map((r: any) => [r.id, r]));
-                    hasDescendants = this.getAllDescendantIds(reminder.id, reminderMap).length > 0;
-                } catch (e) {
-                    hasDescendants = false;
-                }
-            }
-
-            if (hasDescendants) {
-                if (typeof pomodoroManager.getAggregatedReminderPomodoroCount === 'function') {
-                    return await pomodoroManager.getAggregatedReminderPomodoroCount(reminderId);
-                }
-                return await pomodoroManager.getReminderPomodoroCount(reminderId);
-            }
-
-            const isSubtask = reminder && reminder.parentId;
-            if (isSubtask) {
-                return await pomodoroManager.getReminderPomodoroCount(reminderId);
-            }
-            if (typeof pomodoroManager.getAggregatedReminderPomodoroCount === 'function') {
-                return await pomodoroManager.getAggregatedReminderPomodoroCount(reminderId);
-            }
-            return await pomodoroManager.getReminderPomodoroCount(reminderId);
+            if (reminders.length > 0 && !manager.isReady()) await manager.initialize();
+            // 重复实例仍按当前实例的事件 ID 取值，常规任务共用一次子任务统计。
+            const regularReminders = reminders.filter(reminder => !reminder.isRepeatInstance);
+            return await manager.resolveReminderPomodoroStatsBatch(regularReminders, remindersById);
         } catch (error) {
-            console.error("Failed to get pomodoro count:", error);
-            return 0;
-        }
-    }
-
-    private async getReminderFocusTime(reminderId: string, reminder?: any, reminderData?: any): Promise<number> {
-        try {
-            const { PomodoroRecordManager } = await import("../dataManager/pomodoroRecord");
-            const pomodoroManager = PomodoroRecordManager.getInstance(this.plugin);
-            if (reminder && reminder.isRepeatInstance) {
-                if (typeof pomodoroManager.getEventTotalFocusTime === 'function') {
-                    return pomodoroManager.getEventTotalFocusTime(reminderId);
-                }
-                if (typeof pomodoroManager.getEventFocusTime === 'function') {
-                    return pomodoroManager.getEventFocusTime(reminderId);
-                }
-                return 0;
-            }
-
-            let hasDescendants = false;
-            if (reminder && this.getAllDescendantIds) {
-                try {
-                    let rawData = reminderData;
-                    if (!rawData) {
-                        rawData = await getAllReminders(this.plugin);
-                    }
-                    const reminderMap = rawData instanceof Map ? rawData : new Map(Object.values(rawData || {}).map((r: any) => [r.id, r]));
-                    hasDescendants = this.getAllDescendantIds(reminder.id, reminderMap).length > 0;
-                } catch (e) {
-                    hasDescendants = false;
-                }
-            }
-
-            if (hasDescendants) {
-                if (typeof pomodoroManager.getAggregatedReminderFocusTime === 'function') {
-                    return await pomodoroManager.getAggregatedReminderFocusTime(reminderId);
-                }
-                if (typeof pomodoroManager.getEventTotalFocusTime === 'function') {
-                    return pomodoroManager.getEventTotalFocusTime(reminderId);
-                }
-            }
-
-            if (typeof pomodoroManager.getEventTotalFocusTime === 'function') {
-                return pomodoroManager.getEventTotalFocusTime(reminderId);
-            }
-            return 0;
-        } catch (error) {
-            console.error("Failed to get total pomodoro focus duration:", error);
-            return 0;
+            console.error("Failed to load Eisenhower matrix pomodoro statistics:", error);
+            return new Map();
         }
     }
 
@@ -775,7 +634,7 @@ export class EisenhowerMatrixView {
         let currentParentId = task.parentId;
         while (currentParentId && !visited.has(currentParentId)) {
             visited.add(currentParentId);
-            const parentTask = this.allTasks.find(t => t.id === currentParentId);
+            const parentTask = this.taskHierarchy.byId.get(currentParentId);
             if (!parentTask) break;
             if (parentTask.extendedProps?.kanbanStatus === 'abandoned') {
                 return true;
@@ -793,10 +652,6 @@ export class EisenhowerMatrixView {
      * @returns 如果任务或其父任务是进行中状态，返回true
      */
     private isTaskOrParentDoing(task: QuadrantTask): boolean {
-        if (this.isTaskOrParentAbandoned(task)) {
-            return false;
-        }
-
         // 检查任务本身是否是进行中
         if (task.extendedProps?.kanbanStatus === 'doing') {
             return true;
@@ -819,7 +674,7 @@ export class EisenhowerMatrixView {
 
         // 检查父任务是否是进行中
         if (task.parentId) {
-            const parentTask = this.allTasks.find(t => t.id === task.parentId);
+            const parentTask = this.taskHierarchy.byId.get(task.parentId);
             if (parentTask && parentTask.extendedProps?.kanbanStatus === 'doing') {
                 return true;
             }
@@ -840,48 +695,6 @@ export class EisenhowerMatrixView {
         }
 
         return false;
-    }
-
-    /**
-     * 过滤已归档分组的未完成任务
-     */
-    private async filterArchivedGroupTasks(reminders: any[]): Promise<any[]> {
-        try {
-            // 收集所有涉及的项目ID
-            const projectIds = new Set<string>();
-            reminders.forEach(r => {
-                if (r.projectId) {
-                    projectIds.add(r.projectId);
-                }
-            });
-
-            // 获取所有项目的分组信息，构建已归档分组的ID集合
-            const archivedGroupIds = new Set<string>();
-
-            for (const projectId of projectIds) {
-                try {
-                    const groups = await this.projectManager.getProjectCustomGroups(projectId);
-                    groups.forEach((g: any) => {
-                        if (g.archived) {
-                            archivedGroupIds.add(g.id);
-                        }
-                    });
-                } catch (e) {
-                    console.warn(`Failed to get group information for project ${projectId}`, e);
-                }
-            }
-
-            // 过滤：如果任务属于已归档分组且未完成，则过滤掉
-            return reminders.filter(r => {
-                if (r.customGroupId && archivedGroupIds.has(r.customGroupId) && !r.completed) {
-                    return false;
-                }
-                return true;
-            });
-        } catch (error) {
-            console.error("Failed to filter tasks in archived groups", error);
-            return reminders;
-        }
     }
 
     private applyFiltersAndGroup() {
@@ -1177,6 +990,7 @@ export class EisenhowerMatrixView {
             showProjectKanbanStatus: false,
             showProjectBadge: true,
             allTasks: this.allTasks,
+            taskHierarchy: this.taskHierarchy,
             categoryManager: this.categoryManager,
             milestoneMap: this.milestoneMap,
             lute: this.lute,
@@ -2161,6 +1975,10 @@ export class EisenhowerMatrixView {
             }
 
             .quadrant-title {
+                display: flex;
+                align-items: center;
+                gap: 4px;
+                color: white;
                 font-size: 14px;
                 font-weight: 600;
                 margin: 0;
@@ -3842,6 +3660,7 @@ export class EisenhowerMatrixView {
 
     async refresh(force: boolean = false) {
         await this.loadTasks(force);
+        if (this.destroyed) return;
         this.renderMatrix();
         // 刷新后保持按钮状态
         this.updateKanbanStatusFilterButton();
@@ -3968,22 +3787,27 @@ export class EisenhowerMatrixView {
         }, 0);
     }
 
-    private async loadSortSettings() {
-        try {
-            const settings = await this.plugin.loadSettings();
-            this.projectSortOrder = Array.isArray(settings.projectSortOrder) ? settings.projectSortOrder : [];
-            this.currentProjectSortMode = settings.projectSortMode === 'name' ? 'name' : 'custom';
-            this.groupByProject = settings.eisenhowerGroupByProject !== false;
-            if (Array.isArray(settings.eisenhowerSortCriteria)) {
-                const criteria: SortCriterion[] = settings.eisenhowerSortCriteria
-                    .filter(criterion => AVAILABLE_SORT_METHODS.some(method => method.key === criterion?.method))
-                    .map(criterion => ({ method: criterion.method, order: criterion.order === 'desc' ? 'desc' : 'asc' }));
-                this.taskSortCriteria = criteria.length || settings.eisenhowerSortCriteria.length === 0
-                    ? criteria : DEFAULT_MATRIX_SORT;
-            }
-        } catch (error) {
-            console.warn('Failed to load Eisenhower matrix sort settings:', error);
+    private applyMatrixSettings(settings: any) {
+        this.projectSortOrder = Array.isArray(settings.projectSortOrder) ? settings.projectSortOrder : [];
+        this.currentProjectSortMode = settings.projectSortMode === 'name' ? 'name' : 'custom';
+        this.groupByProject = settings.eisenhowerGroupByProject !== false;
+        if (Array.isArray(settings.eisenhowerSortCriteria)) {
+            const criteria: SortCriterion[] = settings.eisenhowerSortCriteria
+                .filter(criterion => AVAILABLE_SORT_METHODS.some(method => method.key === criterion?.method))
+                .map(criterion => ({ method: criterion.method, order: criterion.order === 'desc' ? 'desc' : 'asc' }));
+            this.taskSortCriteria = criteria.length || settings.eisenhowerSortCriteria.length === 0
+                ? criteria : DEFAULT_MATRIX_SORT;
         }
+        this.criteriaSettings = {
+            importanceThreshold: settings.eisenhowerImportanceThreshold || 'medium',
+            urgencyDays: settings.eisenhowerUrgencyDays || 3,
+        };
+        this.statusFilter = new Set(Array.isArray(settings.eisenhowerStatusFilters)
+            ? settings.eisenhowerStatusFilters.filter((item: unknown) => typeof item === 'string') : []);
+        this.projectFilter = new Set(Array.isArray(settings.eisenhowerProjectFilters)
+            ? settings.eisenhowerProjectFilters.filter((item: unknown) => typeof item === 'string') : []);
+        const status = settings.eisenhowerKanbanStatusFilter;
+        this.kanbanStatusFilter = status === 'all' || status === 'todo' ? status : 'doing';
     }
 
     private updateSortButtonTitle() {
@@ -4042,49 +3866,6 @@ export class EisenhowerMatrixView {
         });
         this.pendingSortSave = pending.then(() => {});
         return pending;
-    }
-
-    private async loadCriteriaSettings() {
-        try {
-            const settings = await this.plugin.loadSettings();
-
-            this.criteriaSettings = {
-                importanceThreshold: settings.eisenhowerImportanceThreshold || 'medium',
-                urgencyDays: settings.eisenhowerUrgencyDays || 3
-            };
-        } catch (error) {
-            this.criteriaSettings = {
-                importanceThreshold: 'medium',
-                urgencyDays: 3
-            };
-        }
-    }
-
-    private async loadFilterSettings() {
-        try {
-            const settings = await this.plugin.loadSettings();
-
-            const statusFilters = Array.isArray(settings.eisenhowerStatusFilters)
-                ? settings.eisenhowerStatusFilters.filter((item: unknown) => typeof item === 'string')
-                : [];
-            const projectFilters = Array.isArray(settings.eisenhowerProjectFilters)
-                ? settings.eisenhowerProjectFilters.filter((item: unknown) => typeof item === 'string')
-                : [];
-
-            this.statusFilter = new Set(statusFilters);
-            this.projectFilter = new Set(projectFilters);
-
-            const kanbanStatusFilter = settings.eisenhowerKanbanStatusFilter;
-            if (kanbanStatusFilter === 'all' || kanbanStatusFilter === 'doing' || kanbanStatusFilter === 'todo') {
-                this.kanbanStatusFilter = kanbanStatusFilter;
-            } else {
-                this.kanbanStatusFilter = 'doing';
-            }
-        } catch (error) {
-            this.statusFilter.clear();
-            this.projectFilter.clear();
-            this.kanbanStatusFilter = 'doing';
-        }
     }
 
     private async saveCriteriaSettings() {
@@ -4948,6 +4729,7 @@ export class EisenhowerMatrixView {
     }
 
     destroy() {
+        this.destroyed = true;
         // 清理事件监听器
         window.removeEventListener('reminderUpdated', this.reminderUpdatedHandler);
         window.removeEventListener('projectUpdated', this.projectUpdatedHandler as EventListener);
