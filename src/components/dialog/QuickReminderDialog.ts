@@ -533,9 +533,10 @@ export class QuickReminderDialog {
     private reminderSkipHolidayData: HolidayData = {};
     private projectSelectorPopup?: ProjectSelectorPopup;
     private subtasksDialog?: SubtasksDialog;
-    private activeDialogTab: 'task' | 'select-task' = 'task';
-    private onSelectExistingTask?: (task: any) => Promise<void>;
-    private taskSelectionPanel?: { destroy(): void };
+    private activeDialogTab: 'task' | 'select-task' | 'select-habit' = 'task';
+    private onSelectFocusTarget?: (target: any) => Promise<void>;
+    private focusTargetSelectionPanels: { destroy(): void }[] = [];
+    private selectingFocusTarget = false;
     private parentPickerDialog?: Dialog;
     private parentPickerPanel?: { destroy(): void };
     private activeDetailTab: 'settings' | 'notes' | 'subtasks' = 'settings';
@@ -2123,8 +2124,9 @@ export class QuickReminderDialog {
             button.setAttribute('aria-selected', isActive ? 'true' : 'false');
         };
 
-        applyTabStyle(this.dialog.element.querySelector('#quickCreateTaskTab'), this.activeDialogTab !== 'select-task');
+        applyTabStyle(this.dialog.element.querySelector('#quickCreateTaskTab'), this.activeDialogTab === 'task');
         applyTabStyle(this.dialog.element.querySelector('#quickSelectTaskTab'), this.activeDialogTab === 'select-task');
+        applyTabStyle(this.dialog.element.querySelector('#quickSelectHabitTab'), this.activeDialogTab === 'select-habit');
     }
 
     private createSubtasksDialogForTab(): SubtasksDialog {
@@ -2251,16 +2253,15 @@ export class QuickReminderDialog {
         if (this.dialog === dialog) await this.updateSubtasksDisplay();
     }
 
-    public async enableTaskSelection(onSelected: (task: any) => Promise<void>, initiallySelected = false) {
+    public async enableFocusTargetSelection(onSelected: (target: any) => Promise<void>,
+        initialTab: 'task' | 'select-task' | 'select-habit' = 'task') {
         if (!this.dialog?.element) return;
         const content = this.dialog.element.querySelector('.b3-dialog__content') as HTMLElement | null;
         const header = this.dialog.element.querySelector('.b3-dialog__header') as HTMLElement | null;
         if (!content || !header) return;
-        this.onSelectExistingTask = onSelected;
+        this.onSelectFocusTarget = onSelected;
         const creationPanel = document.createElement('div');
         creationPanel.id = 'quickTaskCreationPanel';
-        creationPanel.setAttribute('role', 'tabpanel');
-        creationPanel.setAttribute('aria-labelledby', 'quickCreateTaskTab');
         creationPanel.style.cssText = 'display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto';
         creationPanel.append(...Array.from(content.children));
         content.style.overflow = 'hidden';
@@ -2268,30 +2269,33 @@ export class QuickReminderDialog {
         const tabs = document.createElement('div');
         tabs.id = 'quickTaskSelectionTabs';
         tabs.setAttribute('role', 'tablist');
-        tabs.style.cssText = 'display:flex;align-self:stretch;gap:12px;min-width:0;flex:1;-webkit-app-region:no-drag';
+        tabs.style.cssText = 'display:flex;align-self:stretch;gap:4px;min-width:0;flex:1;-webkit-app-region:no-drag';
         tabs.addEventListener('mousedown', event => event.stopPropagation());
-        const createTab = document.createElement('button');
-        createTab.type = 'button';
-        createTab.id = 'quickCreateTaskTab';
-        createTab.className = 'b3-button b3-button--text';
-        createTab.setAttribute('role', 'tab');
-        createTab.setAttribute('aria-controls', creationPanel.id);
-        createTab.textContent = i18n(this.mode === 'quick' ? 'newTask' : 'currentTask');
-        createTab.style.cssText = 'border-radius:0;border-bottom:2px solid transparent;padding:6px 8px';
-        const tab = document.createElement('button');
-        tab.type = 'button';
-        tab.id = 'quickSelectTaskTab';
-        tab.className = 'b3-button b3-button--text';
-        tab.setAttribute('role', 'tab');
-        tab.setAttribute('aria-controls', 'quickSelectTaskPanel');
-        tab.textContent = i18n('pomodoroSelectTask');
-        tab.style.cssText = 'border-radius:0;border-bottom:2px solid transparent;padding:6px 8px';
-        const panel = document.createElement('div');
-        panel.id = 'quickSelectTaskPanel';
-        panel.setAttribute('role', 'tabpanel');
-        panel.setAttribute('aria-labelledby', tab.id);
-        panel.style.cssText = 'display:none;flex:1;min-height:0;height:auto;overflow:hidden';
-        tabs.append(createTab, tab);
+        const addTab = (name: typeof initialTab, id: string, label: string, panel: HTMLElement) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.id = id;
+            button.className = 'b3-button b3-button--text';
+            button.setAttribute('role', 'tab');
+            button.setAttribute('aria-controls', panel.id);
+            button.textContent = label;
+            button.style.cssText = 'border-radius:0;border-bottom:2px solid transparent;padding:6px 8px;min-width:0;white-space:normal';
+            button.addEventListener('click', () => { void this.switchQuickDialogTab(name); });
+            panel.setAttribute('role', 'tabpanel');
+            panel.setAttribute('aria-labelledby', id);
+            tabs.append(button);
+            content.append(panel);
+        };
+
+        const taskPanel = document.createElement('div');
+        taskPanel.id = 'quickSelectTaskPanel';
+        taskPanel.style.cssText = 'display:none;flex:1;min-height:0;height:auto;overflow:hidden';
+        const habitPanel = document.createElement('div');
+        habitPanel.id = 'quickSelectHabitPanel';
+        habitPanel.style.cssText = 'display:none;flex-direction:column;flex:1;min-height:0;overflow:hidden';
+        addTab('task', 'quickCreateTaskTab', i18n(this.mode === 'quick' ? 'newTask' : 'currentTask'), creationPanel);
+        addTab('select-task', 'quickSelectTaskTab', i18n('pomodoroSelectTask'), taskPanel);
+        addTab('select-habit', 'quickSelectHabitTab', i18n('pomodoroSelectHabit'), habitPanel);
         const closeButton = header.querySelector('.b3-dialog__close');
         header.replaceChildren(tabs);
         if (closeButton) header.appendChild(closeButton);
@@ -2300,55 +2304,62 @@ export class QuickReminderDialog {
         header.style.minHeight = '48px';
         header.style.paddingTop = '0';
         header.style.paddingBottom = '0';
-        content.append(creationPanel, panel);
-        createTab.addEventListener('click', () => { void this.switchQuickDialogTab('task'); });
-        tab.addEventListener('click', () => { void this.switchQuickDialogTab('select-task'); });
-        if (initiallySelected) await this.switchQuickDialogTab('select-task');
-        else await this.switchQuickDialogTab(this.activeDialogTab);
+        await this.switchQuickDialogTab(initialTab);
     }
 
-    private async mountTaskSelectionTab() {
+    private async mountFocusTargetSelectionTab(tab: 'select-task' | 'select-habit') {
         const dialog = this.dialog;
-        const panel = dialog.element.querySelector('#quickSelectTaskPanel') as HTMLElement;
+        const panel = dialog.element.querySelector<HTMLElement>(tab === 'select-task' ? '#quickSelectTaskPanel' : '#quickSelectHabitPanel');
         if (!panel || panel.dataset.mounted) return;
         panel.dataset.mounted = 'loading';
         try {
-            const { mountPomodoroTaskPicker } = await import('./PomodoroTaskPicker');
+            const { mountPomodoroTaskPicker, mountPomodoroHabitPicker } = await import('./PomodoroTaskPicker');
             if (this.dialog !== dialog) return;
-            const selectionPanel = await mountPomodoroTaskPicker(panel, this.plugin, async task => {
-                if (this.dialog !== dialog) return;
-                await this.onSelectExistingTask(task);
-                if (this.dialog === dialog) this.destroyDialog();
-            });
+            const select = async (target: any) => {
+                if (this.dialog !== dialog || this.activeDialogTab !== tab || this.selectingFocusTarget) return;
+                this.selectingFocusTarget = true;
+                try {
+                    await this.onSelectFocusTarget(target);
+                    if (this.dialog === dialog) this.destroyDialog();
+                } finally {
+                    this.selectingFocusTarget = false;
+                }
+            };
+            const selectionPanel = tab === 'select-task'
+                ? await mountPomodoroTaskPicker(panel, this.plugin, select)
+                : mountPomodoroHabitPicker(panel, this.plugin, select);
             if (this.dialog !== dialog) {
                 selectionPanel.destroy();
                 return;
             }
-            this.taskSelectionPanel = selectionPanel;
+            this.focusTargetSelectionPanels.push(selectionPanel);
             panel.dataset.mounted = 'true';
         } catch (error) {
             delete panel.dataset.mounted;
-            console.error('Failed to initialize task selection tab:', error);
-            showMessage(i18n('loadingFailed'), 3000, 'error');
+            console.error('Failed to initialize focus target selection tab:', error);
+            if (this.dialog === dialog) showMessage(i18n('loadingFailed'), 3000, 'error');
         }
     }
 
-    private async switchQuickDialogTab(tab: 'task' | 'select-task') {
-        const isSelectingTask = tab === 'select-task';
+    private async switchQuickDialogTab(tab: 'task' | 'select-task' | 'select-habit') {
+        if (this.selectingFocusTarget || !this.dialog) return;
+        const isSelectingTarget = tab !== 'task';
         this.activeDialogTab = tab;
         const creationPanel = this.dialog.element.querySelector('#quickTaskCreationPanel') as HTMLElement;
-        if (creationPanel) creationPanel.style.display = isSelectingTask ? 'none' : 'flex';
+        if (creationPanel) creationPanel.style.display = isSelectingTarget ? 'none' : 'flex';
         const selectionPanel = this.dialog.element.querySelector('#quickSelectTaskPanel') as HTMLElement;
-        if (selectionPanel) selectionPanel.style.display = isSelectingTask ? '' : 'none';
+        if (selectionPanel) selectionPanel.style.display = tab === 'select-task' ? '' : 'none';
+        const habitPanel = this.dialog.element.querySelector('#quickSelectHabitPanel') as HTMLElement;
+        if (habitPanel) habitPanel.style.display = tab === 'select-habit' ? 'flex' : 'none';
         for (const id of ['quickConfirmBtn', 'quickDeleteBtn']) {
             const button = this.dialog.element.querySelector(`#${id}`) as HTMLElement;
-            if (button) button.style.display = isSelectingTask ? 'none' : '';
+            if (button) button.style.display = isSelectingTarget ? 'none' : '';
         }
 
         this.updateQuickDialogTabStyles();
 
-        if (isSelectingTask) {
-            await this.mountTaskSelectionTab();
+        if (isSelectingTarget) {
+            await this.mountFocusTargetSelectionTab(tab);
         } else {
             this.applyReadOnlyMode();
         }
@@ -3415,8 +3426,8 @@ export class QuickReminderDialog {
                 this.parentPickerPanel = undefined;
                 this.parentPickerDialog?.destroy();
                 this.parentPickerDialog = undefined;
-                this.taskSelectionPanel?.destroy();
-                this.taskSelectionPanel = undefined;
+                this.focusTargetSelectionPanels.forEach(panel => panel.destroy());
+                this.focusTargetSelectionPanels = [];
                 this.subtasksDialog?.dispose();
                 this.subtasksDialog = undefined;
                 if (this.noteEditor) {
@@ -6791,7 +6802,7 @@ export class QuickReminderDialog {
     }
 
     private async saveReminder() {
-        if (this.activeDialogTab === 'select-task') return;
+        if (this.activeDialogTab !== 'task') return;
         if (this.isDeletingTask || this.isSaving) return;
         if (this.readOnly) {
             this.destroyDialog();
