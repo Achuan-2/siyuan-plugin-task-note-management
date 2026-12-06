@@ -45,10 +45,11 @@ import {
 import { createCompletedRemindersForDeletion, showDeleteRepeatTaskDialog } from "../../utils/repeatTaskDeletion";
 import { getSolarDateLunarString } from "../../utils/lunarUtils";
 import { QuickReminderDialog } from "../dialog/QuickReminderDialog";
+import { SubtasksDialog } from "../dialog/SubtasksDialog";
 import { buildQuickDateMenuItems, openQuickDateEditDialog } from "../menu/QuickDateMenu";
 import { createStatusMenuIcon } from "../menu/StatusMenu";
 import { BlockBindingDialog } from "../dialog/BlockBindingDialog";
-import { getAllReminders, getEditableSubscriptionProjectIds, isWritableSubscriptionType, saveReminders, loadSubscriptions, syncSubscription, deleteSubscriptionReminderTask, deleteDidaSubscriptionTasks } from '../../utils/icsSubscription';
+import { canCreateDidaSubtasks, getAllReminders, getEditableSubscriptionProjectIds, isWritableSubscriptionType, saveReminders, loadSubscriptions, syncSubscription, deleteSubscriptionReminderTask, deleteDidaSubscriptionTasks } from '../../utils/icsSubscription';
 import { collectTaskDeletionIds } from '../../utils/taskTreeDeletion';
 import { VipManager } from "../vip/vip";
 
@@ -9593,12 +9594,28 @@ export class ProjectKanbanView {
                 label: i18n('createCopy'),
                 click: () => this.createTaskCopy(task)
             });
+        }
+        if (!task.isSubscribed || canCreateDidaSubtasks(task)) {
             menu.addItem({
                 icon: "iconAdd",
                 label: i18n('createSubtask'),
-                click: () => this.showCreateTaskDialog(task)
+                click: async () => {
+                    if (!task.isSubscribed) {
+                        this.showCreateTaskDialog(task);
+                        return;
+                    }
+                    try {
+                        const dialog = new SubtasksDialog(task.id, this.plugin);
+                        await dialog.show({ projectId: this.getTaskRealProjectId(task) });
+                    } catch (error) {
+                        console.error('Failed to open subscribed subtask editor:', error);
+                        showMessage(i18n('createFailed'), 3000, 'error');
+                    }
+                }
             });
+        }
 
+        if (!task.isSubscribed) {
             menu.addItem({
                 icon: "iconUp",
                 label: i18n('createTaskBeforeCurrent') || '在当前任务前新增任务',

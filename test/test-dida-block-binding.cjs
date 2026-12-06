@@ -224,7 +224,7 @@ test('父任务从订阅移除后，新建入口不会把子任务误建成顶�
     assert.equal(f.writes.length, 0);
 });
 
-test('子任务面板行内保存走滴答写回，并用保存后的订阅任务更新列表', async () => {
+test('看板右键为可写滴答任务打开子任务编辑，保存后写回父任务所在清单', async () => {
     const f = fixture();
     f.remote.set('remote-parent', { id: 'remote-parent', projectId: 'list', title: '订阅父任务' });
     await f.sync();
@@ -232,14 +232,75 @@ test('子任务面板行内保存走滴答写回，并用保存后的订阅任�
     const relative = '../src/components/dialog/SubtasksDialog.ts';
     const source = ts.createSourceFile(relative, fs.readFileSync(path.join(__dirname, relative), 'utf8'), ts.ScriptTarget.Latest, true);
     const declaration = source.statements.find(node => ts.isClassDeclaration(node) && node.name.text === 'SubtasksDialog');
-    const methods = ['persistInlineTitle', 'buildInlineSubtask', 'parseInstanceParentId', 'getOptimisticParentTask'];
-    const code = ts.transpileModule(`class Dialog { ${declaration.members.filter(node => methods.includes(node.name?.getText(source)))
+    const methods = [
+        'show', 'loadSubtasks', 'startInlineSubtask', 'getResolvedRootParentTask', 'getResolvedTempParentTask',
+        'getRenderedParentId', 'persistInlineTitle', 'buildInlineSubtask', 'parseInstanceParentId', 'getOptimisticParentTask',
+    ];
+    const code = ts.transpileModule(`class Editor { ${declaration.members.filter(node => methods.includes(node.name?.getText(source)))
         .map(node => node.getText(source)).join('\n')} }`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-    const Dialog = new Function('createDidaSubscriptionSubtask', 'window', 'CustomEvent',
-        `${code}; return Dialog;`)(f.api.createDidaSubscriptionSubtask, { dispatchEvent() {} }, class {});
-    const dialog = Object.assign(new Dialog(), {
-        plugin: f.plugin, parentId: parent.id, parentTaskCache: parent, subtasks: [],
+    const i18n = key => key;
+    const showMessage = message => assert.fail(message);
+    const dialogDependencies = {
+        Dialog: class {}, getAllReminders: f.api.getAllReminders,
+        canCreateDidaSubtasks: f.api.canCreateDidaSubtasks, createDidaSubscriptionSubtask: f.api.createDidaSubscriptionSubtask,
+        window: { addEventListener() {}, dispatchEvent() {} }, CustomEvent: class {},
+        i18n, showMessage,
+    };
+    const Dialog = new Function(...Object.keys(dialogDependencies), `${code}; return Editor;`)(
+        ...Object.values(dialogDependencies),
+    );
+    let dialog;
+    class SubtasksDialog extends Dialog {
+        constructor(parentId, plugin) {
+            super();
+            Object.assign(this, { parentId, plugin });
+            dialog = this;
+        }
+        ensureRenderDependencies() {}
+        renderDialogTitle() {}
+        renderContent() {}
+        renderSubtasks() {}
+        bindEvents() {}
+        updateSortDisplay() {}
+        finishPendingChanges() { return true; }
+        openSubtaskDraft(parentId) { this.draftParentId = parentId; }
+    }
+    const boardPath = '../src/components/panel/ProjectKanbanView.ts';
+    const boardSource = ts.createSourceFile(boardPath, fs.readFileSync(path.join(__dirname, boardPath), 'utf8'), ts.ScriptTarget.Latest, true);
+    const boardClass = boardSource.statements.find(node => ts.isClassDeclaration(node) && node.name.text === 'ProjectKanbanView');
+    const menuMethod = boardClass.members.find(node => node.name?.getText(boardSource) === 'showTaskContextMenu');
+    const boardCode = ts.transpileModule(`class Board { ${menuMethod.getText(boardSource)} }`, {
+        compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+    }).outputText;
+    let menuItems;
+    const projectManager = { getProjectTags: async () => [], getProjectCustomGroups: async () => [], getDefaultKanbanStatuses: () => [] };
+    const boardDependencies = {
+        Menu: class {
+            constructor() { menuItems = []; }
+            addItem(item) { menuItems.push(item); }
+            addSeparator() {}
+            open() {}
+        },
+        SubtasksDialog, i18n, canCreateDidaSubtasks: f.api.canCreateDidaSubtasks,
+        isWritableSubscriptionType: f.api.isWritableSubscriptionType,
+        getLogicalDateString: () => '', getRelativeDateString: () => '', buildQuickDateMenuItems: () => [],
+        require: () => ({ ProjectManager: { getInstance: () => projectManager } }),
+        showMessage,
+    };
+    const Board = new Function(...Object.keys(boardDependencies), `${boardCode}; return Board;`)(...Object.values(boardDependencies));
+    const board = Object.assign(new Board(), {
+        tasks: [], plugin: { ...f.plugin, settings: { pomodoroDirectStart: true } }, projectManager,
+        kanbanStatuses: [], getTaskStatus: () => 'doing', getTaskRealProjectId: () => parent.projectId,
+        buildTaskTagMenuItems: () => [],
     });
+    const point = { clientX: 0, clientY: 0 };
+    for (const task of [{ ...parent, caldavEditable: false }, { ...parent, isRepeatInstance: true }, { ...parent, subscriptionType: 'caldav' }]) {
+        await board.showTaskContextMenu(point, task);
+        assert.ok(!menuItems.some(item => item.label === 'createSubtask'));
+    }
+    await board.showTaskContextMenu(point, parent);
+    await menuItems.find(item => item.label === 'createSubtask').click();
+    assert.equal(dialog.draftParentId, parent.id);
     assert.equal(await dialog.persistInlineTitle({ id: 'inline-child', parentId: parent.id, title: '行内子任务' }), true);
     assert.equal(dialog.subtasks[0].isSubscribed, true);
     assert.equal(dialog.subtasks[0].didaParentTaskId, parent.didaTaskId);

@@ -288,14 +288,19 @@ export class SubtasksDialog {
         window.addEventListener('reminderUpdated', this.reminderUpdatedHandler);
     }
 
-    public async show() {
+    public async show(createSubtaskInSubscription?: { projectId?: string }) {
         await this.ensureRenderDependencies();
 
         if (this.isTempMode) {
             // 临时模式：使用传入的临时子任务列表
             this.subtasks = [...this.tempSubtasks];
         } else {
-            await this.loadSubtasks();
+            await this.loadSubtasks(createSubtaskInSubscription);
+        }
+
+        if (createSubtaskInSubscription && !canCreateDidaSubtasks(this.parentTaskCache)) {
+            showMessage(i18n(this.parentTaskCache ? 'createSubscribedSubtaskAtSource' : 'reminderNotExist'));
+            return;
         }
 
         this.dialog = new Dialog({
@@ -313,6 +318,7 @@ export class SubtasksDialog {
         this.renderSubtasks();
         this.bindEvents();
         this.updateSortDisplay();
+        if (createSubtaskInSubscription) await this.startInlineSubtask();
     }
 
     public dispose() {
@@ -344,10 +350,10 @@ export class SubtasksDialog {
         return { targetParentId: parentId };
     }
 
-    private async loadSubtasks() {
-        const parent = this.getResolvedTempParentTask();
-        const reminderData = (parent?.isSubscribed
-            ? await getAllReminders(this.plugin, parent.projectId, false, 'none', { strict: true })
+    private async loadSubtasks(subscription?: { projectId?: string }) {
+        const parent = this.getResolvedRootParentTask();
+        const reminderData = (subscription || parent?.isSubscribed
+            ? await getAllReminders(this.plugin, subscription?.projectId ?? parent?.projectId, false, 'none', { strict: true })
             : await this.plugin.loadReminderData()) || {};
         const allTasks = Object.values(reminderData) as any[];
         const { targetParentId, instanceDate } = this.parseInstanceParentId(this.parentId);
