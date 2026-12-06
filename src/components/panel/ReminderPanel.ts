@@ -1435,12 +1435,20 @@ export class ReminderPanel {
             return;
         }
 
+        let filterManagementComponent: { $destroy: () => void } | null = null;
+        let isFilterDialogClosed = false;
+
         const dialog = new Dialog({
             title: i18n("filterManagement") || "过滤器管理",
             // use full-height content wrapper and prevent the wrapper itself from scrolling
             content: `<div id="filterManagementContent" style="height: 100%; display:flex; overflow:hidden;"></div>`,
             width: "900px",
-            height: "700px"
+            height: "700px",
+            destroyCallback: () => {
+                isFilterDialogClosed = true;
+                filterManagementComponent?.$destroy();
+                filterManagementComponent = null;
+            }
         });
 
         // mark the dialog so we can override dialog-level scrolling for this instance
@@ -1448,9 +1456,12 @@ export class ReminderPanel {
 
         // 动态导入 Svelte 组件
         import('../dialog/FilterManagement.svelte').then((module) => {
+            if (isFilterDialogClosed || this.disposed) return;
+            const target = dialog.element.querySelector('#filterManagementContent');
+            if (!target) return;
             const FilterManagement = module.default;
-            new FilterManagement({
-                target: dialog.element.querySelector('#filterManagementContent'),
+            filterManagementComponent = new FilterManagement({
+                target,
                 props: {
                     plugin: this.plugin,
                     onFilterApplied: async (filter: any) => {

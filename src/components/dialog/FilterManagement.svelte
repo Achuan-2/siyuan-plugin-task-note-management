@@ -1,12 +1,13 @@
 <script lang="ts">
-    import { onMount } from 'svelte';
+    import { onDestroy, onMount } from 'svelte';
     import { i18n } from '../../pluginInstance';
     import { CategoryManager } from '../dataManager/categoryManager';
     import { ProjectManager } from '../dataManager/projectManager';
-    import { showMessage, confirm } from 'siyuan';
+    import { showMessage, confirm, getFrontend } from 'siyuan';
     import { AVAILABLE_SORT_METHODS } from '../../utils/sortConfig';
     import type { SortCriterion } from '../../utils/sortConfig';
     import { getDragHandleIcon } from '../../utils/dragHandleIcon';
+    import { LongPressTaskDrag } from '../../utils/longPressTaskDrag';
 
     export let plugin: any;
     export let onFilterApplied: (filter: FilterConfig) => void;
@@ -65,16 +66,9 @@
     let draggedFilterId: string | null = null;
     let dragTargetId: string | null = null;
     let dragPosition: 'above' | 'below' | null = null;
-    let longPressTimer: ReturnType<typeof setTimeout> | null = null;
-    let touchDragState: {
-        identifier: number;
-        filterId: string;
-        startX: number;
-        startY: number;
-        isDragging: boolean;
-        didMove: boolean;
-    } | null = null;
-    let suppressNextFilterClick = false;
+    let filterListContentEl: HTMLElement | null = null;
+    let mobileFilterDrag: LongPressTaskDrag<FilterConfig> | null = null;
+    let isMobileClient = false;
     let categoryManager: CategoryManager;
     let projectManager: ProjectManager;
     let categories: any[] = [];
@@ -285,6 +279,8 @@
     }
 
     onMount(async () => {
+        isMobileClient = getFrontend().endsWith('mobile') || Boolean(plugin?.isInMobileApp);
+        initMobileFilterDrag();
         categoryManager = CategoryManager.getInstance(plugin);
         projectManager = ProjectManager.getInstance(plugin);
         await categoryManager.initialize();
@@ -333,6 +329,11 @@
 
         await loadKanbanStatusNameOptions();
         await loadFilters();
+    });
+
+    onDestroy(() => {
+        mobileFilterDrag?.dispose();
+        mobileFilterDrag = null;
     });
 
     function createBuiltInFilters(): FilterConfig[] {
@@ -850,148 +851,119 @@
         dragPosition = null;
     }
 
-    function clearLongPressTimer() {
-        if (longPressTimer) {
-            clearTimeout(longPressTimer);
-            longPressTimer = null;
-        }
-    }
-
-    function cleanupTouchDrag() {
-        clearLongPressTimer();
-        document.removeEventListener('touchmove', handleTouchMove);
-        document.removeEventListener('touchend', handleTouchEnd);
-        document.removeEventListener('touchcancel', handleTouchCancel);
-        touchDragState = null;
-    }
-
     function getFilterDropTarget(clientX: number, clientY: number): HTMLElement | null {
         const element = document.elementFromPoint(clientX, clientY);
         return element?.closest?.('.filter-item[data-filter-id]') as HTMLElement | null;
     }
 
-    function updateTouchDragTarget(clientX: number, clientY: number) {
-        if (!draggedFilterId) return;
+    function getFilterDropInfo(
+        sourceId: string,
+        clientX: number,
+        clientY: number
+    ): { targetId: string; position: 'above' | 'below' } | null {
+        if (!sourceId) return null;
 
-        const target = getFilterDropTarget(clientX, clientY);
-        const targetId = target?.dataset.filterId;
+        let target = getFilterDropTarget(clientX, clientY);
+        let targetId = target?.dataset.filterId;
 
-        if (!target || !targetId || targetId === draggedFilterId) {
-            dragTargetId = null;
-            dragPosition = null;
-            return;
+        if ((!target || !targetId) && filterListContentEl) {
+            const listRect = filterListContentEl.getBoundingClientRect();
+            const margin = 24;
+            if (
+                clientX >= listRect.left - margin &&
+                clientX <= listRect.right + margin &&
+                clientY >= listRect.top - margin &&
+                clientY <= listRect.bottom + margin
+            ) {
+                const items = Array.from(
+                    filterListContentEl.querySelectorAll<HTMLElement>('.filter-item[data-filter-id]')
+                );
+                let nearestItem: HTMLElement | null = null;
+                let minDistance = Infinity;
+                for (const item of items) {
+                    const id = item.dataset.filterId;
+                    if (!id || id === sourceId) continue;
+                    const rect = item.getBoundingClientRect();
+                    const distance =
+                        clientY < rect.top
+                            ? rect.top - clientY
+                            : clientY > rect.bottom
+                              ? clientY - rect.bottom
+                              : 0;
+                    if (distance < minDistance) {
+                        minDistance = distance;
+                        nearestItem = item;
+                    }
+                }
+                if (nearestItem) {
+                    target = nearestItem;
+                    targetId = nearestItem.dataset.filterId;
+                }
+            }
+        }
+
+        if (!target || !targetId || targetId === sourceId) {
+            return null;
         }
 
         const rect = target.getBoundingClientRect();
-        dragTargetId = targetId;
-        dragPosition = clientY < rect.top + rect.height / 2 ? 'above' : 'below';
-    }
-
-    function getTouchByIdentifier(touchList: TouchList, identifier: number): Touch | null {
-        for (let i = 0; i < touchList.length; i++) {
-            const touch = touchList.item(i);
-            if (touch?.identifier === identifier) return touch;
-        }
-        return null;
-    }
-
-    function handleTouchStart(e: TouchEvent, filter: FilterConfig) {
-        if (e.touches.length !== 1 || (e.target as HTMLElement).closest('button')) {
-            return;
-        }
-
-        cleanupTouchDrag();
-        const touch = e.touches[0];
-        touchDragState = {
-            identifier: touch.identifier,
-            filterId: filter.id,
-            startX: touch.clientX,
-            startY: touch.clientY,
-            isDragging: false,
-            didMove: false,
+        return {
+            targetId,
+            position: clientY < rect.top + rect.height / 2 ? 'above' : 'below',
         };
-
-        e.preventDefault();
-        e.stopPropagation();
-
-        document.addEventListener('touchmove', handleTouchMove, { passive: false });
-        document.addEventListener('touchend', handleTouchEnd);
-        document.addEventListener('touchcancel', handleTouchCancel);
-
-        longPressTimer = setTimeout(() => {
-            if (!touchDragState) return;
-            touchDragState.isDragging = true;
-            draggedFilterId = touchDragState.filterId;
-            suppressNextFilterClick = true;
-        }, 350);
     }
 
-    function handleTouchMove(e: TouchEvent) {
-        if (!touchDragState) return;
-
-        const touch = getTouchByIdentifier(e.touches, touchDragState.identifier);
-        if (!touch) return;
-
-        const moveDistance = Math.hypot(touch.clientX - touchDragState.startX, touch.clientY - touchDragState.startY);
-        if (moveDistance > 4) {
-            touchDragState.didMove = true;
-        }
-
-        if (!touchDragState.isDragging && moveDistance > 16) {
-            cleanupTouchDrag();
-            return;
-        }
-
-        e.preventDefault();
-        e.stopPropagation();
-        if (!touchDragState.isDragging) return;
-
-        updateTouchDragTarget(touch.clientX, touch.clientY);
-    }
-
-    async function handleTouchEnd(e: TouchEvent) {
-        if (!touchDragState) return;
-
-        const endedTouch = getTouchByIdentifier(e.changedTouches, touchDragState.identifier);
-        if (!endedTouch) return;
-
-        const draggedId = touchDragState.isDragging ? touchDragState.filterId : null;
-        const shouldSelect = !touchDragState.isDragging && !touchDragState.didMove;
-        const filterToSelect = shouldSelect ? filters.find(f => f.id === touchDragState?.filterId) : null;
-        cleanupTouchDrag();
-
-        e.preventDefault();
-        e.stopPropagation();
-
-        if (draggedId && dragTargetId && dragPosition) {
-            await reorderFilters(draggedId, dragTargetId, dragPosition);
-        } else if (filterToSelect) {
-            selectFilter(filterToSelect);
-        } else {
-            resetDragState();
-        }
-
-        if (draggedId) {
-            setTimeout(() => {
-                suppressNextFilterClick = false;
-            }, 400);
-        }
-    }
-
-    function handleTouchCancel() {
-        cleanupTouchDrag();
-        resetDragState();
-    }
-
-    function handleFilterClick(e: MouseEvent, filter: FilterConfig) {
-        if (suppressNextFilterClick) {
-            e.preventDefault();
-            e.stopPropagation();
-            suppressNextFilterClick = false;
-            return;
-        }
-
-        selectFilter(filter);
+    function initMobileFilterDrag() {
+        if (!filterListContentEl || mobileFilterDrag) return;
+        mobileFilterDrag = new LongPressTaskDrag<FilterConfig>(filterListContentEl, {
+            getSource: target => {
+                if (!filterListContentEl) return null;
+                if (!target.closest || target.closest('button, input, textarea, select')) return null;
+                const itemEl = target.closest<HTMLElement>('.filter-item[data-filter-id]');
+                if (!itemEl || !filterListContentEl.contains(itemEl)) return null;
+                const filterId = itemEl.dataset.filterId;
+                const filter = filters.find(f => f.id === filterId);
+                if (!filter) return null;
+                return {
+                    element: itemEl,
+                    task: filter,
+                    title: filter.name,
+                    draggable: true,
+                };
+            },
+            onStart: ({ task }) => {
+                draggedFilterId = task.id;
+            },
+            onMove: (filter, point) => {
+                const dropInfo = getFilterDropInfo(filter.id, point.clientX, point.clientY);
+                dragTargetId = dropInfo?.targetId ?? null;
+                dragPosition = dropInfo?.position ?? null;
+            },
+            onDrop: (filter, point) => {
+                const dropInfo = getFilterDropInfo(filter.id, point.clientX, point.clientY);
+                if (dropInfo) {
+                    void reorderFilters(filter.id, dropInfo.targetId, dropInfo.position);
+                } else {
+                    resetDragState();
+                }
+            },
+            onEnd: () => {
+                resetDragState();
+            },
+            onContextMenu: ({ task }) => {
+                try {
+                    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                        navigator.vibrate(15);
+                    }
+                } catch {
+                    // ignore vibration errors
+                }
+                void deleteFilter(task);
+            },
+            dragDelayMs: 220,
+            contextMenuDelayMs: 850,
+            moveThresholdPx: 10,
+        });
     }
 </script>
 
@@ -1008,7 +980,7 @@
                 </button>
             </div>
         </div>
-        <div class="filter-list-content">
+        <div class="filter-list-content" bind:this={filterListContentEl}>
             {#each filters as filter (filter.id)}
                 <!-- svelte-ignore a11y-no-static-element-interactions -->
                 <div
@@ -1018,13 +990,13 @@
                     class:drag-over-above={dragTargetId === filter.id && dragPosition === 'above'}
                     class:drag-over-below={dragTargetId === filter.id && dragPosition === 'below'}
                     data-filter-id={filter.id}
-                    draggable={true}
+                    draggable={!isMobileClient}
                     on:dragstart={e => handleDragStart(e, filter)}
                     on:dragover={e => handleDragOver(e, filter)}
                     on:dragleave={handleDragLeave}
                     on:drop={e => handleDrop(e, filter)}
-                    on:touchstart|nonpassive={e => handleTouchStart(e, filter)}
-                    on:click={e => handleFilterClick(e, filter)}
+                    on:dragend={resetDragState}
+                    on:click={() => selectFilter(filter)}
                     on:keydown={() => {}}
                 >
                     <div class="filter-item-main">
@@ -1660,7 +1632,7 @@
         color: var(--b3-theme-on-surface);
         border: 1px solid transparent;
         position: relative;
-        touch-action: none;
+        touch-action: pan-y;
         user-select: none;
         -webkit-user-select: none;
         -webkit-touch-callout: none;
@@ -1696,7 +1668,6 @@
         cursor: grab;
         opacity: 0.35;
         margin-right: 4px;
-        touch-action: none;
         flex-shrink: 0;
     }
 
@@ -1758,6 +1729,13 @@
         background: var(--b3-theme-surface);
         opacity: 1;
         pointer-events: auto;
+    }
+
+    @media (hover: none) and (pointer: coarse) {
+        .filter-item:hover .filter-item-actions {
+            opacity: 0;
+            pointer-events: none;
+        }
     }
 
     @media (max-width: 600px) {
