@@ -167,4 +167,11 @@ test('内核构建产物不包含被排除的重量级依赖与全量前端翻�
     assert.ok(!code.includes('ZHHansTimeExpressionParser') && !code.includes('ENCasualDateParser'), '不应打入 chrono-node');
     assert.ok(!code.includes('彭祖百忌') && !code.includes('lunar-typescript'), '不应打入完整 lunar-typescript');
     assert.ok(!code.includes('pomodoroAutoStartBreak'), '不应打入未使用的前端全量 i18n 键');
+    for (const label of [
+        '5分钟前', '15分钟前', '30分钟前', '1小时前', '2小时前', '1天前', '2天前', '3天前', '1周前',
+        '5 minutes before', '15 minutes before', '30 minutes before', '1 hour before',
+        '2 hours before', '1 day before', '2 days before', '3 days before', '1 week before',
+    ]) {
+        assert.ok(code.includes(label), `dist/kernel.js 缺少提前提醒文案: ${label}`);
+    }
 });

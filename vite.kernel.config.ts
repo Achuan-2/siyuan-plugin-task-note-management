@@ -41,6 +41,16 @@ const KERNEL_I18N_KEYS = [
     "timeReminderNotification",
     "dailyRemindersNotification",
     "habitReminder",
+    // timedTaskAdvanceReminder
+    "advanceReminder5m",
+    "advanceReminder15m",
+    "advanceReminder30m",
+    "advanceReminder1h",
+    "advanceReminder2h",
+    "advanceReminder1d",
+    "advanceReminder2d",
+    "advanceReminder3d",
+    "advanceReminder1w",
 ] as const;
 
 export default defineConfig({
