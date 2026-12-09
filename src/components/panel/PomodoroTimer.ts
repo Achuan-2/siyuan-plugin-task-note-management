@@ -3657,18 +3657,7 @@ export class PomodoroTimer {
             this.openTaskEditDialog();
         });
 
-        const clearTarget = document.createElement('button');
-        clearTarget.type = 'button';
-        clearTarget.className = 'pomodoro-clear-target';
-        clearTarget.textContent = '×';
-        clearTarget.title = i18n('pomodoroClearFocusTarget');
-        clearTarget.setAttribute('aria-label', clearTarget.title);
-        clearTarget.hidden = !this.hasFocusTarget();
-        clearTarget.addEventListener('click', (event) => {
-            event.stopPropagation();
-            void this.clearFocusTarget();
-        });
-        focusTarget.append(eventTitle, clearTarget);
+        focusTarget.appendChild(eventTitle);
 
         // 主要布局容器
         const mainContainer = document.createElement('div');
@@ -5464,7 +5453,7 @@ export class PomodoroTimer {
 
     private updateRandomRestToggleButton() {
         if (!this.randomRestToggleBtn) return;
-        const label = i18n(this.randomRestEnabled ? 'disableRandomRest' : 'enableRandomRest');
+        const label = i18n(this.randomRestEnabled ? 'randomRestTurnedOn' : 'randomRestTurnedOff');
         setPomodoroIcon(this.randomRestToggleBtn, `🎲 ${label}`);
     }
 
@@ -5560,8 +5549,8 @@ export class PomodoroTimer {
             enabled: !(this.isCountUp && this.isWorkPhase),
             click: () => this.editTime()
         }, {
-            label: i18n(this.randomRestEnabled ? 'disableRandomRest' : 'enableRandomRest'),
-            icon: menuIcon(this.randomRestEnabled ? 'randomRestOff' : 'randomRest'),
+            label: i18n(this.randomRestEnabled ? 'randomRestTurnedOn' : 'randomRestTurnedOff'),
+            icon: menuIcon(this.randomRestEnabled ? 'randomRest' : 'randomRestOff'),
             click: () => this.toggleRandomRest()
         }, {
             label: (i18n('pomodoroSettings') || '番茄钟设置').replace(/^🍅\s*/, ''),
@@ -8345,8 +8334,6 @@ export class PomodoroTimer {
         // 更新事件标题显示（在更新其他显示之前，仅在非 BrowserWindow 模式）
         if (!isBrowserWindow) {
             const eventTitle = this.container.querySelector('.pomodoro-event-title') as HTMLElement;
-            const clearTarget = this.container.querySelector('.pomodoro-clear-target') as HTMLButtonElement;
-            if (clearTarget) clearTarget.hidden = !this.hasFocusTarget();
             if (eventTitle) {
                 eventTitle.textContent = reminder.title || (i18n('unnamedNote') || '未命名笔记');
                 eventTitle.title = this.isHabitFocusTarget() ? i18n('pomodoroSwitchFocusTarget') : i18n('openNote') + ': ' + eventTitle.textContent;
@@ -8476,23 +8463,9 @@ export class PomodoroTimer {
         return !!blockId;
     }
 
-    private hasFocusTarget(): boolean {
-        return !!this.reminder.id && this.reminder.id !== 'pomodoro-standalone';
-    }
-
     private isHabitFocusTarget(): boolean {
         return this.reminder.type === 'habit' || !!this.reminder.isHabit || !!this.reminder.checkInEmojis
             || /^habit[-_]/.test(this.reminder.id || '');
-    }
-
-    private async clearFocusTarget(): Promise<void> {
-        if (!this.hasFocusTarget() || this.isBindingFocusTarget) return;
-        try {
-            await this.bindFocusTarget({ id: 'pomodoro-standalone', title: i18n('pomodoroFocusDefault') });
-        } catch (error) {
-            console.error('Failed to clear the pomodoro focus target:', error);
-            if (!this.isWindowClosed) showMessage(i18n('operationFailed'), 3000, 'error');
-        }
     }
 
     private async bindFocusTarget(target: any): Promise<void> {
@@ -8526,8 +8499,6 @@ export class PomodoroTimer {
                     element.textContent = title;
                     element.title = this.isHabitFocusTarget() ? i18n('pomodoroSwitchFocusTarget') : title;
                 });
-                const clearTarget = win?.querySelector?.('.pomodoro-clear-target') as HTMLButtonElement;
-                if (clearTarget) clearTarget.hidden = !this.hasFocusTarget();
             }
             this.updateStatsDisplay();
             window.dispatchEvent(new CustomEvent('reminderUpdated'));
@@ -9816,10 +9787,9 @@ document.body.classList.remove('docked-mode');
     private async refreshRecoveredBrowserWindow(win: any): Promise<void> {
         try {
             const controls = await win.webContents.executeJavaScript(`(() => {
-                const clearTarget = document.querySelector('.pomodoro-clear-target');
-                const style = clearTarget ? getComputedStyle(clearTarget) : null;
                 return {
-                    hasCurrentTitle: style?.position === 'absolute' && style.borderRadius === '50%' && style.borderTopWidth === '0px',
+                    hasCurrentTitle: !!document.querySelector('.pomodoro-focus-target > .pomodoro-event-title')
+                        && !document.querySelector('.pomodoro-clear-target'),
                     isMiniMode: document.body.classList.contains('mini-mode'),
                     isDocked: document.body.classList.contains('docked-mode')
                 };
@@ -10275,8 +10245,6 @@ document.body.classList.remove('docked-mode');
         const displayReminderTitle = reminderTitle || unnamedNoteText;
         const safeReminderTitle = escapeHtml(displayReminderTitle);
         const unnamedNoteTextJson = JSON.stringify(unnamedNoteText);
-        const clearTargetLabel = escapeHtml(i18n('pomodoroClearFocusTarget'));
-        const clearTargetButton = `<button type="button" class="pomodoro-clear-target" ${this.hasFocusTarget() ? '' : 'hidden'} title="${clearTargetLabel}" aria-label="${clearTargetLabel}" onclick="event.stopPropagation(); callMethod('clearFocusTarget')">×</button>`;
 
         return `<!DOCTYPE html>
 <html>
@@ -10448,33 +10416,6 @@ document.body.classList.remove('docked-mode');
             min-width: 0;
             margin-bottom: 5px;
         }
-        .pomodoro-clear-target {
-            position: absolute;
-            top: 50%;
-            inset-inline-end: 2px;
-            transform: translateY(-50%);
-            z-index: 1;
-            display: grid;
-            place-items: center;
-            width: 18px;
-            height: 18px;
-            padding: 0;
-            border: 0;
-            border-radius: 50%;
-            color: inherit;
-            background: ${bgColor};
-            font: 13px/1 sans-serif;
-            cursor: pointer;
-            opacity: 0;
-            pointer-events: none;
-        }
-        .pomodoro-focus-target:hover .pomodoro-clear-target,
-        .pomodoro-clear-target:focus-visible {
-            opacity: 1;
-            pointer-events: auto;
-        }
-        .pomodoro-clear-target:hover { background: ${hoverColor}; }
-        .pomodoro-clear-target[hidden] { display: none; }
         .pomodoro-event-title {
             flex: 1;
             min-width: 0;
@@ -10874,11 +10815,6 @@ document.body.classList.remove('docked-mode');
         body.mini-mode.mini-style-bar .mini-task-title:hover {
             opacity: 0.95;
         }
-        body.mini-mode.mini-style-bar .mini-focus-target .pomodoro-clear-target {
-            width: 12px;
-            height: 12px;
-            font-size: 11px;
-        }
         body.mini-mode.mini-style-bar .mini-time-label {
             flex: 0 0 auto;
             font-size: clamp(10px, calc(var(--mini-h) * 0.4), 20px);
@@ -11176,7 +11112,6 @@ document.body.classList.remove('docked-mode');
         </div>
         <div class="pomodoro-focus-target">
             <div class="pomodoro-event-title" onclick="callMethod('handleTaskTitleClick')" oncontextmenu="event.preventDefault(); callMethod('openTaskEditDialog')">${safeReminderTitle}</div>
-            ${clearTargetButton}
         </div>
         <div class="pomodoro-main-container">
             <div class="progress-container">
@@ -11219,7 +11154,6 @@ document.body.classList.remove('docked-mode');
                 <button class="mini-restore-btn" onclick="toggleMiniMode()" title="${i18n('restoreWindow') || '恢复窗口'}">${renderPomodoroToolbarIcon('↗')}</button>
                 <div class="pomodoro-focus-target mini-focus-target">
                     <div class="mini-task-title" id="miniTaskTitle" title="${safeReminderTitle}" onclick="callMethod('handleTaskTitleClick')" oncontextmenu="event.preventDefault(); callMethod('openTaskEditDialog')">${safeReminderTitle}</div>
-                    ${clearTargetButton}
                 </div>
                 <button class="mini-emoji-btn" id="miniStatusTrigger" onclick="toggleMiniSwitchMenu(event)">${renderPomodoroIcons(initialStatusIcon)}</button>
                 <div class="mini-bar-center">
@@ -11810,9 +11744,6 @@ document.body.classList.remove('docked-mode');
                  }
                  miniTaskTitleEl.title = reminderTitleText;
             }
-            for (const button of document.querySelectorAll('.pomodoro-clear-target')) {
-                button.hidden = !localState.reminderId || localState.reminderId === 'pomodoro-standalone';
-            }
 
             const dailyGoalHours = settings.dailyFocusGoal || 0;
             const statsContainer = document.querySelector('.pomodoro-stats');
@@ -12254,9 +12185,6 @@ document.body.classList.remove('docked-mode');
                     break;
                 case 'handleTaskTitleClick':
                     this.handleTaskTitleClick();
-                    break;
-                case 'clearFocusTarget':
-                    void this.clearFocusTarget();
                     break;
                 case 'openTaskEditDialog':
                     this.openTaskEditDialog();

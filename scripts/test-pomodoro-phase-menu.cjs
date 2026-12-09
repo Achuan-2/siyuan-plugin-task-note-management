@@ -182,9 +182,9 @@ test('更多按钮包含原有操作和切换专注目标', () => {
     const view = fixture();
     const menu = view.open('more');
     assert.equal(menu.items.length, 6);
-    assert.deepEqual(menu.items.map(item => item.icon.name), ['pencil', 'randomRest', 'settings', 'fullscreen', 'volume', 'timer']);
+    assert.deepEqual(menu.items.map(item => item.icon.name), ['pencil', 'randomRestOff', 'settings', 'fullscreen', 'volume', 'timer']);
     assert.ok(menu.items.every(item => item.icon.color === '#333333'));
-    assert.deepEqual(menu.items.map(item => item.label), ['pomodoroEditDuration', 'enableRandomRest', 'pomodoroSettings', 'fullscreenMode', 'backgroundVolume', 'pomodoroSwitchFocusTarget']);
+    assert.deepEqual(menu.items.map(item => item.label), ['pomodoroEditDuration', 'randomRestTurnedOff', 'pomodoroSettings', 'fullscreenMode', 'backgroundVolume', 'pomodoroSwitchFocusTarget']);
     assert.equal(menu.items[3].accelerator, 'F11');
     menu.items[0].click();
     menu.items[2].click();
@@ -285,10 +285,10 @@ test('更多菜单快捷开关随机微休息在计时中不中断主计时且�
     view.timer.startRandomRestTimer();
     assert.equal(view.activeIntervals.size, 1);
 
-    // 1. 当前已开启，菜单显示关闭随机微休息
+    // 1. 菜单显示已开启随机微休息，点击后关闭
     const disableItem = view.open('more').items[1];
-    assert.equal(disableItem.label, 'disableRandomRest');
-    assert.equal(disableItem.icon.name, 'randomRestOff');
+    assert.equal(disableItem.label, 'randomRestTurnedOn');
+    assert.equal(disableItem.icon.name, 'randomRest');
     disableItem.click();
 
     assert.equal(view.timer.randomRestEnabled, false);
@@ -306,10 +306,10 @@ test('更多菜单快捷开关随机微休息在计时中不中断主计时且�
     assert.equal(view.actions.includes('loadURL'), false);
     assert.deepEqual(view.messages.at(-1), ['randomRestTurnedOff', 1500]);
 
-    // 2. 再次打开菜单显示开启随机微休息，点击后仅重启微休息调度并按需加载音频
+    // 2. 菜单显示已关闭随机微休息，点击后重启微休息调度并按需加载音频
     const enableItem = view.open('more').items[1];
-    assert.equal(enableItem.label, 'enableRandomRest');
-    assert.equal(enableItem.icon.name, 'randomRest');
+    assert.equal(enableItem.label, 'randomRestTurnedOff');
+    assert.equal(enableItem.icon.name, 'randomRestOff');
     enableItem.click();
 
     assert.equal(view.timer.randomRestEnabled, true);
@@ -347,14 +347,14 @@ test('迷你菜单和 DOM 切换菜单同步更新随机微休息按钮文案', 
     const view = fixture({ isMiniMode: true, randomRestEnabled: false });
     view.timer.randomRestToggleBtn = {};
     view.timer.updateSwitchMenuContent();
-    assert.equal(view.timer.randomRestToggleBtn.text, '🎲 enableRandomRest');
+    assert.equal(view.timer.randomRestToggleBtn.text, '🎲 randomRestTurnedOff');
 
     const miniItem = view.open().items[4].submenu[1];
-    assert.equal(miniItem.label, 'enableRandomRest');
+    assert.equal(miniItem.label, 'randomRestTurnedOff');
     miniItem.click();
     assert.equal(view.timer.randomRestEnabled, true);
-    assert.equal(view.timer.randomRestToggleBtn.text, '🎲 disableRandomRest');
-    assert.equal(view.open().items[4].submenu[1].label, 'disableRandomRest');
+    assert.equal(view.timer.randomRestToggleBtn.text, '🎲 randomRestTurnedOn');
+    assert.equal(view.open().items[4].submenu[1].label, 'randomRestTurnedOn');
 });
 
 test('插件设置开启或关闭随机微休息时不影响当前正在计时的番茄钟与自定义时长', () => {

@@ -97,44 +97,6 @@
         pointer-events: auto;
 
         .pomodoro-event-title { min-width: 0; }
-
-        .pomodoro-clear-target {
-            position: absolute;
-            top: 50%;
-            inset-inline-end: 2px;
-            transform: translateY(-50%);
-            z-index: 1;
-            display: grid;
-            place-items: center;
-            box-sizing: border-box;
-            width: 18px;
-            height: 18px;
-            padding: 0;
-            border: 0;
-            border-radius: 50%;
-            color: var(--b3-theme-on-surface);
-            background: var(--b3-theme-surface);
-            font: 13px/1 sans-serif;
-            cursor: pointer;
-            opacity: 0;
-            pointer-events: none;
-
-            &[hidden] { display: none; }
-            &:hover { background: var(--b3-theme-surface-hover); }
-        }
-
-        &:hover .pomodoro-clear-target,
-        .pomodoro-clear-target:focus-visible {
-            opacity: 1;
-            pointer-events: auto;
-        }
-
-        @media (hover: none) {
-            .pomodoro-clear-target {
-                opacity: 0.75;
-                pointer-events: auto;
-            }
-        }
     }
 
     .pomodoro-header {
