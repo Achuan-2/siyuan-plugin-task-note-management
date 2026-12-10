@@ -2494,10 +2494,6 @@ export class CalendarView {
                         this.updateTooltipPosition(e);
                     }
                 });
-
-                if (info.event.extendedProps?.isHabit && info.event.extendedProps?.completed) {
-                    info.el.style.opacity = '0.6';
-                }
             },
             // 添加视图切换和日期变化的监听
             datesSet: (info: any) => {
@@ -6141,9 +6137,6 @@ export class CalendarView {
         const mainFrame = document.createElement('div');
         mainFrame.className = 'fc-event-main-frame';
         mainFrame.setAttribute('data-event-id', event.id);
-        if (props.isHabit && props.completed) {
-            mainFrame.style.opacity = '0.6';
-        }
 
         // 顶部行：放置复选框和任务标题（同一行）
         const topRow = document.createElement('div');
@@ -9554,8 +9547,6 @@ export class CalendarView {
                         if (compareDateStrings(range.startDate, endDate) > 0) return;
                         if (!this.alwaysShowHabitReminderTime && compareDateStrings(range.endDate, today) < 0) return;
 
-                        const isExpired = !completed && range.end.getTime() < Date.now();
-
                         events.push({
                             id: `habit-${habit.id}-${dateStr}__reminder__${index}`,
                             title: habit.title || i18n("unnamedTask"),
@@ -9566,7 +9557,7 @@ export class CalendarView {
                             backgroundColor: completed ? 'rgba(46, 125, 50, 0.62)' : '#43a047',
                             borderColor: completed ? '#1b5e20' : '#2e7d32',
                             textColor: 'var(--b3-theme-on-background)',
-                            className: `habit-calendar-event habit-reminder-time-event${completed || isExpired ? ' completed' : ''}`,
+                            className: `habit-calendar-event habit-reminder-time-event${completed ? ' completed' : ''}`,
                             editable: !completed,
                             startEditable: !completed,
                             durationEditable: !completed,

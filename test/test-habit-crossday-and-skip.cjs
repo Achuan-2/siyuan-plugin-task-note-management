@@ -254,7 +254,8 @@ test('HabitEditDialog 正确保存并回显跳过周末/节假日、顺延及跨
     assert.equal(reopened.form.querySelector('[name="skippedDateAction"]').parent.style.display, 'flex');
 });
 
-test('CalendarView 正确渲染跨日习惯提醒时间（含跨入次日视口补扫）及跳过/顺延排期', async () => {
+test('CalendarView 正确渲染跨日习惯提醒时间、完成样式及跳过/顺延排期', async (t) => {
+    t.mock.method(Date, 'now', () => new Date('2026-10-09T08:00:00').getTime());
     const file = path.join(__dirname, '../src/components/panel/CalendarView.ts');
     const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
         compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
@@ -322,6 +323,8 @@ test('CalendarView 正确渲染跨日习惯提醒时间（含跨入次日视口�
     assert.equal(crossEvent.end, '2026-10-09T04:00:00');
     assert.equal(crossEvent.extendedProps.isCrossDayReminder, true);
     assert.equal(crossEvent.extendedProps.endDate, '2026-10-09');
+    assert.equal(crossEvent.extendedProps.completed, false);
+    assert.equal(crossEvent.className, 'habit-calendar-event habit-reminder-time-event', '过期但未达标的提醒保持正常样式');
 
     // 2. 节假日 2026-10-05（周一）被跳过，顺延到 2026-10-06（周二）渲染
     const holidayRangeEvents = [];
@@ -330,4 +333,11 @@ test('CalendarView 正确渲染跨日习惯提醒时间（含跨入次日视口�
     assert.deepEqual(postponeEvents.map(e => [e.extendedProps.date, e.start, e.end]), [
         ['2026-10-06', '2026-10-06T10:00:00', '2026-10-06T11:00:00']
     ]);
+
+    crossDayHabit.checkIns['2026-10-08'] = { count: 1, status: ['✅'], timestamp: '2026-10-08 23:10' };
+    const completedEvents = [];
+    await calendar.addHabitEventsToList(completedEvents, '2026-10-09', '2026-10-09', true);
+    const completedEvent = completedEvents.find(e => e.id === crossEvent.id);
+    assert.equal(completedEvent.extendedProps.completed, true);
+    assert.equal(completedEvent.className, 'habit-calendar-event habit-reminder-time-event completed');
 });

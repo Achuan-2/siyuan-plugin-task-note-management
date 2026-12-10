@@ -586,6 +586,10 @@
                 opacity: 1 !important;
             }
 
+            .habit-calendar-event.completed .fc-event-title {
+                text-decoration: line-through;
+            }
+
             /* Pomodoro Event Styles */
             .pomodoro-daily-summary-event {
                 border: none !important;
