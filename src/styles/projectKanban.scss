@@ -1096,3 +1096,38 @@
         opacity: 0.5;
     }
 }
+.b3-menu__submenu > .b3-menu__items:has(> .kanban-tag-menu-search) {
+    --b3-menu-items-max-height: min(320px, 55vh);
+    max-height: var(--b3-menu-items-max-height);
+    overscroll-behavior: contain;
+}
+
+.kanban-tag-menu-search {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 6px;
+    border-bottom: 1px solid var(--b3-border-color);
+    background: var(--b3-menu-background, var(--b3-theme-background));
+
+    > svg {
+        flex: 0 0 14px;
+        width: 14px;
+        height: 14px;
+        color: var(--b3-theme-on-surface-light);
+    }
+
+    > input {
+        flex: 1;
+        min-width: 0;
+    }
+}
+
+.kanban-tag-menu-empty {
+    padding: 8px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 13px;
+}

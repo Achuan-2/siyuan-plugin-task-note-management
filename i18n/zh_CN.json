@@ -1376,6 +1376,8 @@
     "createTagFailed": "创建标签失败",
     "deleteTagFailed": "删除标签失败",
     "setTags": "设置标签",
+    "searchProjectTags": "搜索标签",
+    "noMatchingProjectTags": "未找到匹配的标签",
     "tags": "标签",
     "tagColor": "标签颜色",
     "editTag": "编辑标签",

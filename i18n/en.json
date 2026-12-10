@@ -1376,6 +1376,8 @@
     "createTagFailed": "Failed to create tag",
     "deleteTagFailed": "Failed to delete tag",
     "setTags": "Set Tags",
+    "searchProjectTags": "Search tags",
+    "noMatchingProjectTags": "No matching tags",
     "tags": "Tags",
     "tagColor": "Tag Color",
     "editTag": "Edit Tag",

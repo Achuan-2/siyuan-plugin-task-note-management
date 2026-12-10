@@ -353,7 +353,7 @@ test('看板通知阶段只排队，不在防抖前重复读取，仍忽略自�
     assert.equal(queued, 4);
 });
 
-test('设置标签子菜单保留标签勾选操作，并在底部提供编辑入口；空项目也能编辑标签', () => {
+function taskTagMenuFixture() {
     const compiled = ts.transpileModule(`class Board { ${extract('src/components/panel/ProjectKanbanView.ts', 'ProjectKanbanView', ['buildTaskTagMenuItems'])} }`, {
         compilerOptions: { target: ts.ScriptTarget.ES2020 },
     }).outputText;
@@ -365,16 +365,79 @@ test('设置标签子菜单保留标签勾选操作，并在底部提供编辑�
         getTaskRealProjectId: task => task.projectId,
         showManageTagsDialog: projectId => calls.push(['edit', projectId]),
     });
+    return { board, calls };
+}
+
+test('设置标签子菜单保留标签勾选操作，并在底部提供编辑入口；空项目也能编辑标签', () => {
+    const { board, calls } = taskTagMenuFixture();
     const menu = board.buildTaskTagMenuItems({ id: 'task', projectId: 'A', tagIds: ['one'] }, [{ id: 'one', name: 'label' }]);
-    assert.equal(menu[0].label, 'label:true');
-    assert.equal(menu[1].type, 'separator');
-    assert.equal(menu[2].label, 'editTag');
-    menu[0].click();
-    menu[2].click();
+    assert.equal(menu[0].type, 'empty');
+    assert.equal(menu[1].label, 'label:true');
+    assert.equal(menu.at(-2).type, 'separator');
+    assert.equal(menu.at(-1).label, 'editTag');
+    menu[1].click();
+    menu.at(-1).click();
     assert.deepEqual(calls, [['task', 'one'], ['edit', 'A']]);
     const emptyMenu = board.buildTaskTagMenuItems({}, []);
     assert.equal(emptyMenu.length, 1);
     assert.equal(emptyMenu[0].label, 'editTag');
+});
+
+test('设置标签搜索支持全角字符、中文输入和回车选择，筛选不修改已选标签', () => {
+    const { board, calls } = taskTagMenuFixture();
+    const task = { id: 'task', tagIds: ['zh'] };
+    const [search, english, chinese, empty] = board.buildTaskTagMenuItems(task, [
+        { id: 'en', name: 'Python 工具' }, { id: 'zh', name: '效率神器' },
+    ]);
+    const handlers = {};
+    const input = { value: '', setAttribute() {}, addEventListener: (type, listener) => { handlers[type] = listener; } };
+    const makeRow = item => {
+        const classes = new Set();
+        return {
+            dataset: { id: item.id }, setAttribute() {}, click: () => item.click(),
+            classList: {
+                add: (...names) => names.forEach(name => classes.add(name)),
+                toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
+                remove: name => classes.delete(name),
+                contains: name => classes.has(name),
+            },
+        };
+    };
+    const rows = [makeRow(english), makeRow(chinese)];
+    const menuList = { scrollTop: 200, querySelectorAll: () => rows, querySelector: () => null };
+    search.bind({ ...makeRow(search), parentElement: menuList, querySelector: () => input });
+    const emptyRow = makeRow(empty);
+    empty.bind(emptyRow);
+    const visible = () => rows.map(row => !row.classList.contains('fn__none'));
+    assert.equal(input.placeholder, 'searchProjectTags');
+    assert.deepEqual(visible(), [true, true]);
+    handlers.keydown({ key: 'Enter', preventDefault() {}, stopPropagation() {} });
+    assert.deepEqual(calls, []);
+
+    input.value = '＃ＰＹＴＨＯＮ';
+    handlers.input({});
+    assert.deepEqual(visible(), [true, false]);
+    assert.equal(menuList.scrollTop, 0);
+    handlers.keydown({ key: 'Enter', preventDefault() {}, stopPropagation() {} });
+    assert.deepEqual(calls, [['task', 'en']]);
+
+    input.value = '效率';
+    handlers.input({ isComposing: true });
+    assert.deepEqual(visible(), [true, false]);
+    handlers.compositionend();
+    assert.deepEqual(visible(), [false, true]);
+    assert.deepEqual(task.tagIds, ['zh']);
+
+    input.value = 'missing';
+    handlers.input({});
+    assert.deepEqual(visible(), [false, false]);
+    assert.equal(emptyRow.classList.contains('fn__none'), false);
+    menuList.querySelector = () => makeRow({ id: 'edit' });
+    handlers.keydown({ key: 'Enter', preventDefault() { assert.fail('Edit menu item should receive Enter'); } });
+    input.value = '';
+    handlers.input({});
+    assert.deepEqual(visible(), [true, true]);
+    assert.equal(emptyRow.classList.contains('fn__none'), true);
 });
 
 function projectTagsFixture() {

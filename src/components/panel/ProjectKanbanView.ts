@@ -5473,18 +5473,70 @@ export class ProjectKanbanView {
     }
 
     private buildTaskTagMenuItems(task: any, projectTags: any[]): import('siyuan').IMenu[] {
-        const items: import('siyuan').IMenu[] = projectTags.map(tag => ({
-            iconHTML: '',
-            label: this.buildTagMenuItemHTML(tag, (task.tagIds || []).includes(tag.id)),
-            click: () => this.toggleTaskTag(task, tag.id)
-        }));
-        if (items.length > 0) items.push({ type: 'separator' });
-        items.push({
+        const editItem: import('siyuan').IMenu = {
             icon: 'iconEdit',
             label: i18n('editTag'),
             click: () => this.showManageTagsDialog(this.getTaskRealProjectId(task) || this.projectId)
-        });
-        return items;
+        };
+        if (projectTags.length === 0) return [editItem];
+
+        const rowIdPrefix = 'kanban-tag-menu-option-';
+        const normalize = (name: string) => name.normalize('NFKC').toLowerCase();
+        const searchNames = new Map(projectTags.map((tag, index) => [`${rowIdPrefix}${index}`, normalize(tag.name || '')]));
+        let emptyState: HTMLElement;
+        return [{
+            type: 'empty',
+            label: '<svg class="b3-menu__icon" aria-hidden="true"><use href="#iconSearch"></use></svg><input type="search" class="b3-text-field" data-menu-keymap="true" autocomplete="off" spellcheck="false">',
+            bind: row => {
+                row.classList.add('kanban-tag-menu-search');
+                const input = row.querySelector('input')!;
+                const label = i18n('searchProjectTags');
+                input.placeholder = label;
+                input.setAttribute('aria-label', label);
+                const getRows = () => Array.from(row.parentElement?.querySelectorAll<HTMLElement>(`:scope > [data-id^="${rowIdPrefix}"]`) || []);
+                const getQuery = () => normalize(input.value).trim().replace(/^#+\s*/, '');
+                const filter = () => {
+                    const query = getQuery();
+                    let hasMatch = false;
+                    getRows().forEach(option => {
+                        const matches = searchNames.get(option.dataset.id || '')?.includes(query) ?? false;
+                        option.classList.toggle('fn__none', !matches);
+                        if (!matches) option.classList.remove('b3-menu__item--current');
+                        hasMatch ||= matches;
+                    });
+                    emptyState.classList.toggle('fn__none', hasMatch);
+                    if (row.parentElement) row.parentElement.scrollTop = 0;
+                };
+                input.addEventListener('input', event => {
+                    if (!(event as InputEvent).isComposing) filter();
+                });
+                input.addEventListener('compositionend', filter);
+                input.addEventListener('keydown', event => {
+                    if (event.key !== 'Enter' || event.isComposing) return;
+                    const visible = getRows().filter(option => !option.classList.contains('fn__none'));
+                    const current = row.parentElement?.querySelector<HTMLElement>(':scope > .b3-menu__item--current');
+                    if (current && current !== row && !visible.includes(current)) return;
+                    const selected = current && visible.includes(current) ? current : getQuery() ? visible[0] : undefined;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    selected?.click();
+                });
+            },
+        }, ...projectTags.map((tag, index): import('siyuan').IMenu => ({
+            id: `${rowIdPrefix}${index}`,
+            iconHTML: '',
+            label: this.buildTagMenuItemHTML(tag, (task.tagIds || []).includes(tag.id)),
+            click: () => this.toggleTaskTag(task, tag.id),
+        })), {
+            type: 'empty',
+            label: '',
+            bind: row => {
+                emptyState = row;
+                row.classList.add('kanban-tag-menu-empty', 'fn__none');
+                row.setAttribute('role', 'status');
+                row.textContent = i18n('noMatchingProjectTags');
+            },
+        }, { type: 'separator' }, editItem];
     }
 
     private buildTagMenuItemHTML(tag: any, isSelected: boolean): string {
