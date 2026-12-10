@@ -29,7 +29,7 @@ interface ISettingItemCore {
 
 interface ISettingItem extends ISettingItemCore {
     title: string;
-    description: string;
+    description?: string;
     direction?: "row" | "column";
 }
 
