@@ -1,3 +1,13 @@
+## 未发布 / Unreleased
+
+- 🔄 滴答清单与数据同步
+  - 修复滴答清单任务移入本地项目后，重新同步会覆盖看板分组的问题。
+
+---
+
+- 🔄 Dida365 and data sync
+  - Fixed Dida365 sync overwriting board groups for tasks moved to local projects.
+
 ## v7.3.2 / 20261206
 
 - 🔔 提醒与通知

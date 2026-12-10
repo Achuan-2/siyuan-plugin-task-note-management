@@ -35,12 +35,13 @@ function fixture() {
     const fetch = async (url, { method, body }) => {
         const endpoint = new URL(url).pathname.replace('/open/v1', '');
         if (endpoint === '/project') return Response.json(subscription.didaSelectedProjects);
-        if (endpoint === '/project/list/data') {
+        const listData = endpoint.match(/^\/project\/([^/]+)\/data$/);
+        if (listData) {
             if (failNextProjectRead) {
                 failNextProjectRead = false;
                 return Response.json({}, { status: 503 });
             }
-            return Response.json({ tasks: [...remote.values()] });
+            return Response.json({ tasks: [...remote.values()].filter(task => task.projectId === listData[1]) });
         }
         if (endpoint === '/task/completed') return Response.json([...completed.values()]);
         const taskEndpoint = endpoint.match(/^\/project\/list\/task\/([^/]+)(\/complete)?$/);
@@ -720,6 +721,49 @@ test('限流后的解绑保留本地状态，重新保存清除远端链接并�
     assert.deepEqual(f.remote.get('checklist').items, [{ title: '第一项' }]);
     await f.sync();
     assert.equal(f.get('checklist').blockId, null);
+});
+
+test('滴答任务移入本地项目后，重新同步保留本地分组或未分组状态', async () => {
+    const f = fixture();
+    f.remote.set('task', { id: 'task', projectId: 'list', title: '滴答任务' });
+    await f.sync();
+    const task = f.get('task');
+    assert.equal(task.customGroupId, 'dida_group_list');
+
+    await f.save({ ...task, projectId: 'local-project', customGroupId: 'local-group' });
+    assert.equal(f.get('task').customGroupId, 'local-group');
+
+    f.remote.get('task').title = '滴答更新的标题';
+    await f.sync();
+    const updated = (await f.getReminders())[task.id];
+    assert.equal(updated.projectId, 'local-project');
+    assert.equal(updated.customGroupId, 'local-group');
+    assert.equal(updated.title, '滴答更新的标题');
+
+    delete updated.customGroupId;
+    await f.save(updated);
+    await f.sync();
+    assert.equal(f.get('task').customGroupId, undefined);
+    assert.equal(f.writes.length, 0);
+});
+
+test('滴答订阅项目内的任务随远端清单变动更新分组', async () => {
+    const f = fixture();
+    f.subscription.didaSelectedProjects.push({ id: 'other-list', name: 'Other List' });
+    const task = { id: 'task', projectId: 'list', title: '滴答任务' };
+    f.remote.set(task.id, task);
+    await f.sync();
+    const localId = f.get(task.id).id;
+    assert.equal(f.get(task.id).customGroupId, 'dida_group_list');
+
+    task.projectId = 'other-list';
+    await f.sync();
+    const updated = f.get(task.id);
+    assert.equal(updated.id, localId);
+    assert.equal(updated.projectId, f.subscription.projectId);
+    assert.equal(updated.didaListId, 'other-list');
+    assert.equal(updated.customGroupId, 'dida_group_other-list');
+    assert.equal(f.writes.length, 0);
 });
 
 test('滴答任务的 sortOrder 转为看板降序，远端换序时更新原任务', async () => {

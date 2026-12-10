@@ -1172,6 +1172,8 @@ async function buildTasksFromSubscriptionEvents(
                 (subscriptionType === 'caldav' || subscriptionType === 'dida') &&
                 existingTask.notes !== true &&
                 (event.description !== undefined || subscriptionType === 'dida');
+            // 滴答清单仅映射到订阅项目内的分组，移出后保留任务在本地项目的分组。
+            const shouldSyncRemoteGroup = event.customGroupId && (!isDida || existingTask.projectId === subscription.projectId);
             tasks[id] = {
                 ...existingTask,
                 title: event.title,
@@ -1183,7 +1185,7 @@ async function buildTasksFromSubscriptionEvents(
                 repeat: isDida ? mergeDidaRepeatState(event as DidaRemoteTaskEvent, existingTask) : event.repeat,
                 ...(shouldSyncRemoteNote ? { note: event.description || '' } : {}),
                 ...(event.priority ? { priority: event.priority } : {}),
-                ...(event.customGroupId ? { customGroupId: event.customGroupId } : {}),
+                ...(shouldSyncRemoteGroup ? { customGroupId: event.customGroupId } : {}),
                 ...(event.url ? { url: event.url } : {}),
                 ...(event.caldavHref ? { caldavHref: event.caldavHref } : {}),
                 ...(event.caldavEtag !== undefined ? { caldavEtag: event.caldavEtag } : {}),
