@@ -31,6 +31,7 @@ export class TaskActionUndo {
     private before: any;
     private patches: TaskUndoPatch[] = [];
     private touchesSubscription = false;
+    private didaViewProjects: string[] = [];
     private completesDidaOccurrence = false;
     private saveInProgress = false;
     private deletedNotesSnapshot = new Map<string, string>();
@@ -47,8 +48,13 @@ export class TaskActionUndo {
         try {
             const after = snapshot(data);
             const patches = createTaskUndoPatches(this.before, after);
+            const changesProject = Object.keys(after).some(id => this.before[id] && this.before[id].projectId !== after[id].projectId);
             this.touchesSubscription = patches.some(({ path }) =>
                 [this.before[path[0]], after[path[0]]].some(task => task?.isSubscribed && task.subscriptionId));
+            this.didaViewProjects = [...new Set<string>(patches.flatMap(({ path }) => {
+                const task = this.before[path[0]];
+                return task?.didaLocalPlacement && task.projectId ? [task.projectId] : [];
+            }))];
             this.completesDidaOccurrence = Object.keys(after).some(id =>
                 after[id]?.subscriptionType === 'dida' && getNewDidaRepeatCompletions(this.before[id], after[id]).length > 0);
             // 删除任务前拍摄待删除备注快照，便于点击撤回时恢复 notes/<任务ID>.md 及 assets-cleanup-ignore。
@@ -56,19 +62,19 @@ export class TaskActionUndo {
             if (removedTasks.length > 0) {
                 this.deletedNotesSnapshot = await snapshotTaskNotes(this.plugin, removedTasks);
             }
-            await this.saveChanges(data);
-            // Local undo cannot restore a deleted Dida365 task or reverse an advanced occurrence.
-            const movedDidaToLocal = Object.keys(after).some(id => after[id]?.subscriptionType === 'dida' &&
-                after[id].isSubscribed && data[id] && !data[id].isSubscribed);
-            this.patches = this.completesDidaOccurrence || movedDidaToLocal ? [] : patches;
+            await this.saveChanges(data, changesProject);
+            // A project transfer can create or delete a remote task and cannot use a local undo patch.
+            const movedDida = changesProject && Object.keys(after).some(id => this.before[id]?.projectId !== after[id].projectId &&
+                (after[id]?.subscriptionType === 'dida' || data[id]?.subscriptionType === 'dida'));
+            this.patches = this.completesDidaOccurrence || movedDida ? [] : patches;
             this.before = null;
         } finally {
             this.saveInProgress = false;
         }
     }
 
-    private async saveChanges(data: any): Promise<void> {
-        if (this.touchesSubscription) {
+    private async saveChanges(data: any, changesProject = false): Promise<void> {
+        if (this.touchesSubscription || changesProject) {
             await saveReminders(this.plugin, data);
             return;
         }
@@ -83,7 +89,10 @@ export class TaskActionUndo {
         // 插件缓存是最新的完整本地数据，不使用可能过期的视图快照。
         // 涉及订阅时仍走严格的全量读取和订阅持久化流程。
         const latest = this.touchesSubscription
-            ? await getAllReminders(this.plugin, undefined, true, undefined, { strict: true })
+            ? await getAllReminders(this.plugin, undefined, true, undefined, {
+                strict: true,
+                ...(this.didaViewProjects.length ? { didaViewProjects: this.didaViewProjects } : {}),
+            })
             : await this.plugin.loadReminderData();
         const current = snapshot(latest);
         if (this.plugin.storageDisposed) return false;

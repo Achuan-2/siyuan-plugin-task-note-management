@@ -7,6 +7,10 @@ type Reminders = Record<string, any>;
 const reminderBaseline = Symbol('reminderBaseline');
 type ReminderDraft = Reminders & { [reminderBaseline]?: Reminders };
 
+export function getReminderDraftBaseline(draft: ReminderDraft): Readonly<Reminders> | undefined {
+    return draft[reminderBaseline];
+}
+
 export class ReminderSaveConflict extends Error {
     constructor() {
         super('Task data changed while being edited. Refresh before saving again.');

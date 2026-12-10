@@ -20,6 +20,8 @@ import { collectTaskDeletionIds, deleteTaskTree } from "../../utils/taskTreeDele
 import {
     DidaLocalMoveError,
     DidaTagSyncError,
+    DidaTransferCancelled,
+    confirmDidaTaskProjectChange,
     getAllReminders,
     getEditableSubscriptionByProjectId,
     isSubscriptionDeletable,
@@ -7176,8 +7178,13 @@ export class QuickReminderDialog {
             const isDidaTaskEdit = this.mode === 'edit' && this.reminder?.subscriptionType === 'dida' &&
                 !(this.isInstanceEdit && this.reminder.isInstance);
             const reminderData: any = isDidaTaskEdit
-                ? await getAllReminders(this.plugin, undefined, true, 'none', { strict: true })
+                ? await getAllReminders(this.plugin, undefined, true, 'none', {
+                    strict: true, didaViewProjects: this.reminder.projectId ? [this.reminder.projectId] : undefined,
+                })
                 : await this.plugin.loadReminderData(true);
+            const didaTransferMode = this.mode === 'edit' && this.reminder && !(this.isInstanceEdit && this.reminder.isInstance)
+                ? await confirmDidaTaskProjectChange(this.plugin, reminderData[this.reminder.id], projectId)
+                : undefined;
             if (this.localEditSnapshot) {
                 const { id, instanceDate, values } = this.localEditSnapshot;
                 const task = reminderData[id];
@@ -7611,11 +7618,22 @@ export class QuickReminderDialog {
             }
 
             reminderData[reminderId] = reminder;
+            if (this.mode === 'edit' && (didaTransferMode || reminder.didaLocalPlacement) &&
+                this.reminder?.projectId !== reminder.projectId && reminder.projectId) {
+                const oldProjectId = this.reminder?.projectId;
+                for (const child of this.getAllDescendants(reminderData, reminderId)) {
+                    if (child.projectId !== oldProjectId || child.subscriptionId !== reminder.subscriptionId) continue;
+                    child.projectId = reminder.projectId;
+                    child.customGroupId = reminder.customGroupId;
+                    delete child.milestoneId;
+                    delete child.tagIds;
+                }
+            }
             const targetWritableSub = !reminder.isSubscribed && reminder.projectId
                 ? await getEditableSubscriptionByProjectId(this.plugin, reminder.projectId)
                 : null;
-            if (reminder.isSubscribed || targetWritableSub) {
-                await saveReminders(this.plugin, reminderData);
+            if (reminder.isSubscribed || targetWritableSub || didaTransferMode) {
+                await saveReminders(this.plugin, reminderData, { didaTransferMode });
                 reminder = reminderData[reminderId];
                 if ((this.mode === 'quick' || this.mode === 'block') && reminder.subscriptionType === 'dida') {
                     const syncedTasks = await loadSubscriptionTasks(this.plugin, reminder.subscriptionId);
@@ -7686,6 +7704,7 @@ export class QuickReminderDialog {
             }
 
         } catch (error) {
+            if (error instanceof DidaTransferCancelled) return;
             console.error("Failed to save quick reminder:", error);
             // 保存失败时保留表单，用户可以重试。
             if (error instanceof TaskSyncBusy) {

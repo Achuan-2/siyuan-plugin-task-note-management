@@ -642,13 +642,15 @@ function fixture(initial) {
     };
     const Board = new Function('loadSubscriptions', 'QuickReminderDialog', 'TaskRenderer', 'i18n', 'showMessage',
         'getLogicalDateString', 'getLocalDateString', 'getLocalDateTimeString', 'Constants', 'window', 'document', 'CustomEvent',
-        'TaskActionUndo', 'getTaskStatusUndoMessage', 'carryReminderBaseline', code + ';return Board;')(
+        'TaskActionUndo', 'getTaskStatusUndoMessage', 'carryReminderBaseline', 'getReminderDraftBaseline',
+        'DidaTransferCancelled', 'DidaLocalMoveError', 'DidaTagSyncError', code + ';return Board;')(
         async () => ({ subscriptions: {} }), QuickReminderDialog, TaskRenderer, key => key, () => {}, () => '2026-10-31', () => '2026-10-31', () => '2026-10-31 10:00:00',
         { SIYUAN_DROP_GUTTER: 'siyuan-gutter', SIYUAN_DROP_FILE: 'siyuan-file', SIYUAN_DROP_TAB: 'siyuan-tab' },
         { dispatchEvent: event => state.events.push(event) },
         { createElement: () => ({ className: '', innerHTML: '', remove() {} }) },
         class CustomEvent { constructor(type, options) { this.type = type; this.detail = options.detail; } },
-        TaskActionUndo, undoModule.getTaskStatusUndoMessage, undoModule.carryReminderBaseline,
+        TaskActionUndo, undoModule.getTaskStatusUndoMessage, undoModule.carryReminderBaseline, undoModule.getReminderDraftBaseline,
+        class DidaTransferCancelled extends Error {}, class DidaLocalMoveError extends Error {}, class DidaTagSyncError extends Error {},
     );
     const plugin = {
         async loadReminderData(force) {

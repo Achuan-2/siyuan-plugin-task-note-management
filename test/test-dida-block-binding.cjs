@@ -26,10 +26,12 @@ function fixture() {
     let local = {};
     let subscriptionTasksCache;
     let localReminders = {};
-    let projectData = { project: { id: 'project' }, 'local-project': { id: 'local-project' } };
+    let projectData = { project: { id: 'project' }, 'local-project': { id: 'local-project' }, 'other-local': { id: 'other-local' } };
     let tagCatalog = [];
     let ignoreTagWrites = false;
     const errors = [];
+    const transfers = [];
+    let transferMode = 'convert';
     let nextWriteStatus = 200;
     let nextCompletionStatus = 200;
     let loseNextCompletionResponse = false;
@@ -129,6 +131,12 @@ function fixture() {
             },
         },
         '../pluginInstance': { i18n: () => '' },
+        '../components/dialog/DidaTaskTransferDialog': {
+            showDidaTaskTransferDialog: async (...args) => {
+                transfers.push(args);
+                return transferMode;
+            },
+        },
         '../components/dataManager/repeatUtils': {
             parseReminderInstanceId: () => null,
             withSubscribedReminderTimes: task => task.didaReminderTimes?.length
@@ -195,7 +203,7 @@ function fixture() {
         saveProjectData: async value => { projectData = structuredClone(value); },
     };
     return {
-        remote, writes, deletes, deleteStatuses, lostDeleteResponses, blockUpdates, subscription, plugin, api, completions, errors,
+        remote, writes, deletes, deleteStatuses, lostDeleteResponses, blockUpdates, subscription, plugin, api, completions, errors, transfers,
         collectTaskDeletionIds: load('./taskTreeDeletion').collectTaskDeletionIds,
         sync: async () => assert.equal((await api.syncSubscription(plugin, subscription)).success, true),
         get: id => structuredClone(Object.values(local).find(task => task.didaTaskId === id)),
@@ -203,7 +211,7 @@ function fixture() {
             local[task.id] = task;
             subscriptionTasksCache = undefined;
         },
-        getReminders: () => api.getAllReminders(plugin),
+        getReminders: projectId => api.getAllReminders(plugin, projectId),
         getEnvironmentSafeReminders: () => load('./reminderLoadUtils').getEnvironmentSafeAllReminders(plugin),
         save: task => api.saveReminders(plugin, { [task.id]: task }),
         moveToLocal: async id => {
@@ -223,6 +231,7 @@ function fixture() {
         ignoreNextParentUpdate: () => { ignoreNextParentUpdate = true; },
         setTagCatalog: value => { tagCatalog = value; },
         ignoreTagWrites: () => { ignoreTagWrites = true; },
+        setTransferMode: value => { transferMode = value; },
     };
 }
 
@@ -777,8 +786,7 @@ test('旧版已经放在本地项目中的滴答任务仅改分组时，不会�
     const task = f.get('task');
     assert.equal(task.customGroupId, 'dida_group_list');
 
-    await f.save({ ...task, projectId: 'local-project', customGroupId: 'local-group' });
-    assert.equal(f.get('task').customGroupId, 'local-group');
+    f.seedStoredTask({ ...task, projectId: 'local-project', customGroupId: 'local-group' });
 
     f.remote.get('task').title = '滴答更新的标题';
     await f.sync();
@@ -790,9 +798,160 @@ test('旧版已经放在本地项目中的滴答任务仅改分组时，不会�
     delete updated.customGroupId;
     await f.save(updated);
     await f.sync();
-    assert.equal(f.get('task').customGroupId, undefined);
+    assert.equal((await f.getReminders('local-project'))[task.id].customGroupId, undefined);
+    assert.equal((await f.getReminders('project'))[task.id].customGroupId, 'dida_group_list');
     assert.equal(f.writes.length, 0);
     assert.deepEqual(f.deletes, []);
+});
+
+test('滴答任务选择双向同步后同时显示于两个项目，更换本地项目复用同一个任务', async () => {
+    const f = fixture();
+    f.setTransferMode('sync');
+    f.remote.set('task', { id: 'task', projectId: 'list', title: '滴答任务' });
+    await f.sync();
+    const { id } = f.get('task');
+    await f.moveToLocal(id);
+    assert.deepEqual(f.transfers, [['fromDida', true, true]]);
+    assert.deepEqual(f.deletes, []);
+
+    const sourceBoard = await f.getReminders('project');
+    const localBoard = await f.getReminders('local-project');
+    assert.equal(sourceBoard[id].customGroupId, 'dida_group_list');
+    assert.equal(localBoard[id].customGroupId, 'local-group');
+    assert.equal(localBoard[id].didaTaskId, sourceBoard[id].didaTaskId);
+    assert.deepEqual(Object.keys(await f.getReminders()), [id]);
+    localBoard[id].title = '本地改名';
+    await f.api.saveReminders(f.plugin, localBoard);
+    assert.equal(f.remote.get('task').title, '本地改名');
+    assert.equal((await f.getReminders('project'))[id].title, '本地改名');
+    sourceBoard[id].date = '2026-12-10';
+    await f.api.saveReminders(f.plugin, sourceBoard);
+    assert.equal(f.remote.get('task').title, '本地改名');
+    assert.equal((await f.getReminders('local-project'))[id].date, '2026-12-10');
+
+    f.remote.get('task').title = '滴答改名';
+    await f.sync();
+    const move = await f.getReminders('project');
+    assert.equal((await f.getReminders('local-project'))[id].title, '滴答改名');
+    move[id].projectId = 'other-local';
+    move[id].customGroupId = 'other-group';
+    await f.api.saveReminders(f.plugin, move);
+    assert.equal(f.transfers.length, 1);
+    assert.equal((await f.getReminders('local-project'))[id], undefined);
+    assert.equal((await f.getReminders('other-local'))[id].customGroupId, 'other-group');
+    assert.equal((await f.getReminders('project'))[id].customGroupId, 'dida_group_list');
+    assert.equal(f.remote.size, 1);
+});
+
+test('双向同步任务的项目标签可从任一项目写回并在对应任务上更新', async () => {
+    const f = fixture();
+    f.setTransferMode('sync');
+    f.setTagCatalog([{ name: 'remote', label: '远端标签' }]);
+    const projects = await f.plugin.loadProjectData();
+    projects['local-project'].tags = [{ id: 'local-tag', name: '新增标签', color: '#3498db' }];
+    await f.plugin.saveProjectData(projects);
+    f.remote.set('task', { id: 'task', projectId: 'list', tags: ['remote'] });
+    await f.sync();
+    const { id } = f.get('task');
+    await f.moveToLocal(id);
+    const localBoard = await f.getReminders('local-project');
+    const localTags = (await f.plugin.loadProjectData())['local-project'].tags;
+    assert.equal(localBoard[id].tagIds[0], localTags.find(tag => tag.name === '远端标签').id);
+    localBoard[id].tagIds.push('local-tag');
+    await f.api.saveReminders(f.plugin, localBoard);
+    assert.deepEqual(f.remote.get('task').tags, ['remote', '新增标签']);
+    const sourceBoard = await f.getReminders('project');
+    assert.equal(sourceBoard[id].tagIds.length, 2);
+    sourceBoard[id].tagIds = [];
+    await f.api.saveReminders(f.plugin, sourceBoard);
+    assert.deepEqual(f.remote.get('task').tags, []);
+    assert.deepEqual((await f.getReminders('local-project'))[id].tagIds, []);
+});
+
+test('本地任务编辑选择双向同步后只创建一个滴答任务，并保留本地看板位置', async () => {
+    const f = fixture();
+    f.setTransferMode('sync');
+    await f.save({ id: 'local', projectId: 'local-project', title: '原本是本地任务', customGroupId: 'local-group' });
+    const draft = await f.getReminders();
+    const mode = await f.api.confirmDidaTaskProjectChange(f.plugin, draft.local, 'project');
+    draft.local.projectId = 'project';
+    draft.local.customGroupId = 'dida_group_list';
+    await f.api.saveReminders(f.plugin, draft, { didaTransferMode: mode });
+    assert.deepEqual(f.transfers, [['toDida', true, true]]);
+    assert.equal(f.remote.size, 1);
+    assert.equal((await f.plugin.loadReminderData()).local, undefined);
+    assert.equal((await f.getReminders('local-project')).local.customGroupId, 'local-group');
+    const sourceBoard = await f.getReminders('project');
+    sourceBoard.local.title = '在订阅项目中改名';
+    await f.api.saveReminders(f.plugin, sourceBoard);
+    assert.equal((await f.getReminders('local-project')).local.title, '在订阅项目中改名');
+    await f.sync();
+    assert.equal(f.remote.size, 1);
+    assert.equal((await f.getReminders('project')).local.didaTaskId, 'remote-1');
+});
+
+test('本地任务转为滴答任务前可取消，创建失败时保留本地原任务', async () => {
+    const f = fixture();
+    await f.save({ id: 'local', projectId: 'local-project', title: '原本是本地任务' });
+    const attempt = async () => {
+        const draft = await f.getReminders();
+        draft.local.projectId = 'project';
+        await f.api.saveReminders(f.plugin, draft);
+    };
+    f.setTransferMode(undefined);
+    await assert.rejects(attempt(), f.api.DidaTransferCancelled);
+    assert.deepEqual(f.writes, []);
+    assert.equal((await f.getReminders('local-project')).local.title, '原本是本地任务');
+
+    f.setTransferMode('convert');
+    f.rateLimitNextWrite();
+    await assert.rejects(attempt(), f.api.DidaLocalMoveError);
+    assert.equal((await f.getReminders('local-project')).local.title, '原本是本地任务');
+    assert.equal(f.remote.size, 0);
+
+    await attempt();
+    assert.equal((await f.getReminders('local-project')).local, undefined);
+    assert.equal((await f.getReminders('project')).local.didaTaskId, 'remote-1');
+    assert.equal(f.remote.size, 1);
+});
+
+test('滴答已创建但订阅文件未写入时，重试复用已创建的远端任务', async () => {
+    const f = fixture();
+    await f.save({ id: 'local', projectId: 'local-project', title: '原本是本地任务' });
+    const attempt = async () => {
+        const draft = await f.getReminders('local-project');
+        draft.local.projectId = 'project';
+        await f.api.saveReminders(f.plugin, draft);
+    };
+    f.skipNextSubscriptionWrite();
+    await assert.rejects(attempt(), f.api.DidaLocalMoveError);
+    assert.equal(f.remote.size, 1);
+    assert.equal((await f.plugin.loadReminderData()).local.projectId, 'local-project');
+    await f.sync();
+    await attempt();
+    assert.equal(f.remote.size, 1);
+    assert.deepEqual(Object.keys(await f.getReminders('project')), ['local']);
+    assert.equal((await f.plugin.loadReminderData()).local, undefined);
+});
+
+test('移入滴答时发送可转换的重复规则，无法转换的重复任务保留在本地', async () => {
+    const f = fixture();
+    const move = async (id, type) => {
+        const local = await f.plugin.loadReminderData();
+        local[id] = { id, projectId: 'local-project', date: '2026-12-10', title: type,
+            repeat: { enabled: true, type, interval: 2, endType: 'never' } };
+        await f.plugin.saveReminderData(local);
+        const draft = await f.getReminders();
+        draft[id].projectId = 'project';
+        await f.api.saveReminders(f.plugin, draft);
+    };
+    await move('regular', 'daily');
+    assert.equal(f.remote.get('remote-1').repeatFlag, 'RRULE:FREQ=DAILY;INTERVAL=2');
+    await f.sync();
+    assert.equal((await f.getReminders('project')).regular.repeat.enabled, true);
+    await assert.rejects(move('lunar', 'lunar-monthly'), f.api.DidaLocalMoveError);
+    assert.equal(f.remote.size, 1);
+    assert.equal((await f.getReminders('local-project')).lunar.repeat.type, 'lunar-monthly');
 });
 
 test('滴答任务迁移到本地看板后删除远端原任务，后续同步保留本地任务和分组', async () => {

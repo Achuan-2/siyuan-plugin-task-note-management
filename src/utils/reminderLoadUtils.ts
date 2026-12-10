@@ -1,6 +1,7 @@
 import { getLogicalDateString } from "./dateUtils";
 import { RepeatInstanceState } from "../components/dialog/RepeatSettingsDialog";
 import { cloneTaskData } from './taskUndoPatch';
+import { projectDidaTask } from './didaTaskPlacement';
 
 export function isWritableSubscriptionType(subscriptionType?: string): boolean {
     return subscriptionType === 'caldav' || subscriptionType === 'dida';
@@ -93,7 +94,7 @@ export async function getEnvironmentSafeAllReminders(
         let subscriptions = subscriptionData ? Object.values(subscriptionData.subscriptions || {}) : [];
 
         if (projectId) {
-            subscriptions = subscriptions.filter((sub: any) => sub.projectId === projectId);
+            subscriptions = subscriptions.filter((sub: any) => sub.projectId === projectId || sub.type === 'dida');
         }
 
         let allReminders = { ...filteredMainReminders };
@@ -108,10 +109,13 @@ export async function getEnvironmentSafeAllReminders(
                     : await plugin.loadData(`subscribe/${subscription.id}.json`) || {};
 
                 Object.keys(subTasks).forEach(key => {
-                    const task = subTasks[key];
+                    const task = subscription.type === 'dida'
+                        ? projectDidaTask(subTasks[key], subscription.projectId, projectId ? [projectId] : undefined)
+                        : subTasks[key];
                     if (task.manualDelete) {
                         return;
                     }
+                    if (projectId && task.projectId !== projectId) return;
 
                     if (task.repeat && task.repeat.enabled) {
                         allReminders[key] = {

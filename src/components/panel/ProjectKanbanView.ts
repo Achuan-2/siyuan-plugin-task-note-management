@@ -49,7 +49,7 @@ import { SubtasksDialog } from "../dialog/SubtasksDialog";
 import { buildQuickDateMenuItems, openQuickDateEditDialog } from "../menu/QuickDateMenu";
 import { createStatusMenuIcon } from "../menu/StatusMenu";
 import { BlockBindingDialog } from "../dialog/BlockBindingDialog";
-import { DidaLocalMoveError, DidaTagSyncError, canCreateDidaSubtasks, canSetDidaTaskParent, getAllReminders, getEditableSubscriptionProjectIds, isWritableSubscriptionType, saveReminders, loadSubscriptions, syncSubscription, deleteSubscriptionReminderTask, deleteDidaSubscriptionTasks, setDidaSubscriptionTaskParent } from '../../utils/icsSubscription';
+import { DidaLocalMoveError, DidaTagSyncError, DidaTransferCancelled, canCreateDidaSubtasks, canSetDidaTaskParent, getAllReminders, getEditableSubscriptionProjectIds, isWritableSubscriptionType, saveReminders, loadSubscriptions, syncSubscription, deleteSubscriptionReminderTask, deleteDidaSubscriptionTasks, setDidaSubscriptionTaskParent } from '../../utils/icsSubscription';
 import { collectTaskDeletionIds } from '../../utils/taskTreeDeletion';
 import { VipManager } from "../vip/vip";
 
@@ -3239,7 +3239,8 @@ export class ProjectKanbanView {
         // 后续操作会整份保存数据，必须基于插件的最新全量缓存。
         // 看板快照可能已落后于其他项目的移动、新建或删除，不能作为写入依据。
         // forceRefresh 仍控制是否从磁盘读取，普通操作继续使用插件缓存。
-        this.reminderData = await getAllReminders(this.plugin, undefined, forceRefresh);
+        const didaViewProjects = this.isAggregateView ? this.aggregateProjectIds : [this.projectId];
+        this.reminderData = await getAllReminders(this.plugin, undefined, forceRefresh, undefined, { didaViewProjects });
         return this.reminderData;
     }
 
@@ -13846,6 +13847,7 @@ export class ProjectKanbanView {
             undo?.show(getTaskStatusUndoMessage(targetStatus));
             return true;
         } catch (err) {
+            if (err instanceof DidaTransferCancelled) throw err;
             console.warn('Advanced instance reorder failed', err);
             return false;
         }
@@ -13929,6 +13931,7 @@ export class ProjectKanbanView {
                     }
                     return false;
                 } catch (err) {
+                    if (err instanceof DidaTransferCancelled) throw err;
                     console.warn('Instance reorder failed', err);
                     return false;
                 }
@@ -14473,6 +14476,7 @@ export class ProjectKanbanView {
             undo?.show(getTaskStatusUndoMessage(newStatus));
             return true;
         } catch (error) {
+            if (error instanceof DidaTransferCancelled) return false;
             console.error("Failed to reorder tasks:", error);
             throw error;
         }
@@ -15603,6 +15607,7 @@ export class ProjectKanbanView {
             // 依然要重新刷新DOM，避免乐观更新错误
             await this.queueLoadTasks();
         } catch (error) {
+            if (error instanceof DidaTransferCancelled) return;
             console.error("Batch sorting failed:", error);
             showMessage(i18n("sortUpdateFailed") || "排序更新失败");
             await this.queueLoadTasks(); // Revert on failure
@@ -17142,6 +17147,7 @@ export class ProjectKanbanView {
             }
 
         } catch (e) {
+            if (e instanceof DidaTransferCancelled) return;
             console.error("Batch update failed", e);
             showMessage(e instanceof DidaLocalMoveError || e instanceof DidaTagSyncError ? e.message : i18n('operationFailedRetry'));
         }

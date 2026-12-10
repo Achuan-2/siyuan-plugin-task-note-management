@@ -8,13 +8,14 @@ import { getTaskBoundBlockId, parseSiyuanTaskTitle } from './taskTitleLinks';
 import type { RepeatConfig } from '../components/dialog/RepeatSettingsDialog';
 import type { ReminderTimeConfig } from '../components/dataManager/repeatUtils';
 import { didaTagKey, mergeDidaProjectTags, normalizeDidaTagNames, sameDidaTagNames, type DidaProjectTag, type DidaTag } from './didaTaskTags';
+import { DIDA_GROUP_ID_PREFIX, getDidaGroupId } from './didaTaskPlacement';
+export { DIDA_GROUP_ID_PREFIX, getDidaGroupId } from './didaTaskPlacement';
 
 const DIDA_API_BASE_URL = 'https://api.dida365.com/open/v1';
 const DIDA_REQUEST_TIMEOUT_MS = 30000;
 const DIDA_COMPLETED_RETENTION_DAYS = 15;
 
 export const DIDA_INBOX_LIST_ID = 'inbox';
-export const DIDA_GROUP_ID_PREFIX = 'dida_group_';
 
 const GROUP_PRESET_COLORS = [
     '#4f46e5',
@@ -119,10 +120,6 @@ export interface DidaRemoteTaskEvent {
     didaTags?: string[];
     didaNoteFields?: { content: string; desc: string };
     url?: string;
-}
-
-export function getDidaGroupId(listId: string): string {
-    return `${DIDA_GROUP_ID_PREFIX}${listId}`;
 }
 
 export function extractDidaListIdFromGroupId(groupId?: string): string | null {
@@ -834,7 +831,7 @@ export async function createDidaTask(
     task: any,
     parentTask: any,
     plugin: any,
-    tags: string[] = [],
+    transfer: { tags?: string[]; repeatFlag?: string } = {},
 ): Promise<{
     uid: string;
     didaTaskId: string;
@@ -873,8 +870,10 @@ export async function createDidaTask(
         targetProjectId = listId;
     }
 
+    const { tags = [], repeatFlag } = transfer;
     const payload = await buildDidaTaskPayloadFields(task, plugin);
     if (tags.length > 0) payload.tags = tags;
+    if (repeatFlag) payload.repeatFlag = repeatFlag;
     if (targetProjectId) {
         payload.projectId = targetProjectId;
     }
