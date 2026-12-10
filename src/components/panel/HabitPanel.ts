@@ -1356,18 +1356,16 @@ export class HabitPanel {
             card.appendChild(progressSection);
         }
 
-        // 信息网格区域
-        const infoGrid = document.createElement('div');
-        infoGrid.className = 'habit-card__info-grid';
+        const schedule = document.createElement('div');
+        schedule.className = 'habit-card__schedule';
 
-        // 频率和时间信息合并到一个格子
-        const freqTimeItem = document.createElement('div');
-        freqTimeItem.className = 'habit-card__info-item habit-card__info-item--full';
-        const timeText = habit.endDate
-            ? `${habit.startDate} ~ ${habit.endDate}`
-            : `${habit.startDate} ${i18n("timeStart") || '起'}`;
-        freqTimeItem.innerHTML = `<span class="habit-card__info-icon">${renderTaskMetadataIcon('repeat')}</span><span class="habit-card__info-text">${this.getFrequencyText(habit.frequency)} · ${timeText}</span>`;
-        infoGrid.appendChild(freqTimeItem);
+        const frequencyItem = document.createElement('div');
+        frequencyItem.className = 'habit-card__info-item';
+        frequencyItem.innerHTML = `<span class="habit-card__info-icon">${renderTaskMetadataIcon('repeat')}</span>`;
+        const frequencyText = this.getFrequencyText(habit.frequency);
+        const endDateText = habit.endDate ? i18n('untilDate', { date: habit.endDate }) : '';
+        frequencyItem.append(frequencyText + endDateText);
+        schedule.appendChild(frequencyItem);
 
         // 提醒时间（支持多个）- 已结束和已放弃的习惯不显示
         if (!isInactive) {
@@ -1376,15 +1374,16 @@ export class HabitPanel {
                 : getHabitReminderTimesForDate(habit, displayDate);
             if (timesList && timesList.length > 0) {
                 const reminderItem = document.createElement('div');
-                reminderItem.className = 'habit-card__info-item habit-card__info-item--full';
+                reminderItem.className = 'habit-card__info-item';
                 const nextDayLabel = i18n("habitReminderNextDayPrefix") || "次日";
                 const displayTimes = timesList.map(t => formatHabitReminderTimeDisplay(t, nextDayLabel));
-                reminderItem.innerHTML = `<span class="habit-card__info-icon">${renderTaskMetadataIcon('alarm')}</span><span class="habit-card__info-text">${displayTimes.join(', ')}</span>`;
-                infoGrid.appendChild(reminderItem);
+                reminderItem.innerHTML = `<span class="habit-card__info-icon">${renderTaskMetadataIcon('alarm')}</span>`;
+                reminderItem.append(displayTimes.join(', '));
+                schedule.appendChild(reminderItem);
             }
         }
 
-        card.appendChild(infoGrid);
+        card.appendChild(schedule);
 
         card.appendChild(this.createWeekCheckIns(habit, today));
 

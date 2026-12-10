@@ -993,42 +993,35 @@
             transparent 100%);
 }
 
-/* 习惯信息网格 */
-.habit-card__info-grid {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
+/* 习惯循环和提醒 */
+.habit-card__schedule {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
     gap: 4px 12px;
     margin-bottom: 8px;
 }
 
 .habit-card__info-item {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
+    max-width: 100%;
     font-size: 12px;
+    line-height: 18px;
     color: var(--b3-theme-on-surface-light);
-    min-width: 0;
-    overflow: hidden;
-}
-
-.habit-card__info-item--full {
-    grid-column: span 2;
+    overflow-wrap: anywhere;
 }
 
 .habit-card__info-icon {
     display: flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
     width: 18px;
     height: 18px;
     font-size: 12px;
     opacity: 0.7;
-}
-
-.habit-card__info-text {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 
 /* 番茄钟统计 */
