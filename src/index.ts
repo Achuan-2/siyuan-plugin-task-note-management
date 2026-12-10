@@ -486,10 +486,12 @@ export default class ReminderPlugin extends Plugin {
         habit?: Record<string, Record<string, number[]>>
     } | null = null;
     private mobileNotifyDataCacheForCurrentDevice: Record<string, number[]> | null = null;
+    private mobileHabitNotifyDataCacheForCurrentDevice: Record<string, number[]> | null = null;
     // 仅内存缓存（当前设备实例）：任务id -> 未来提醒时间(ISO)数组
     private mobileNotificationPlansCache: Record<string, string[]> | null = null;
     private mobileHabitNotificationPlansCache: Record<string, string[]> | null = null;
-    private mobileNotificationRebuild = Promise.resolve();
+    private mobileNotificationOperations: Promise<unknown> = Promise.resolve();
+    private unrecordedMobileNotificationIds = new Map<string, number[]>();
     private cleanupFunctions: (() => void)[] = [];
 
     private habitPomodoroAutoSyncTimer: number | null = null;
@@ -510,7 +512,7 @@ export default class ReminderPlugin extends Plugin {
 
     private getProtectedDataShape(file: string): JsonShape | undefined {
         return PROTECTED_DATA_FILES.get(file)
-            ?? (/^(habitCheckin|habit|pomodoroRecords)\/[^/]+\.json$/.test(file) ? 'object' : undefined);
+            ?? (/^(habitCheckin|habit|pomodoroRecords|mobileNotify)\/[^/]+\.json$/.test(file) ? 'object' : undefined);
     }
 
     public async loadData(storageName: string): Promise<any> {
@@ -1244,19 +1246,16 @@ export default class ReminderPlugin extends Plugin {
         return `mobileNotify/${id}.json`;
     }
 
+    private getMobileHabitNotifyFileName(): string {
+        return this.getMobileNotifyFileName().replace(/\.json$/, '-habits.json');
+    }
+
     /**
      * 加载当前设备的移动通知数据
      */
     public async loadMobileNotifyData(update: boolean = false): Promise<Record<string, number[]>> {
         if (update || !this.mobileNotifyDataCacheForCurrentDevice) {
-            try {
-                const fileName = this.getMobileNotifyFileName();
-                const data = await this.loadData(fileName);
-                this.mobileNotifyDataCacheForCurrentDevice = (data && typeof data === 'object') ? data : {};
-            } catch (error) {
-                console.warn("Failed to read mobile notification record file:", error);
-                this.mobileNotifyDataCacheForCurrentDevice = {};
-            }
+            this.mobileNotifyDataCacheForCurrentDevice = await this.loadData(this.getMobileNotifyFileName()) ?? {};
         }
         return this.mobileNotifyDataCacheForCurrentDevice;
     }
@@ -1265,46 +1264,28 @@ export default class ReminderPlugin extends Plugin {
      * 保存当前设备的移动通知数据
      */
     public async saveMobileNotifyData(data: Record<string, number[]>): Promise<void> {
+        await this.saveData(this.getMobileNotifyFileName(), data);
         this.mobileNotifyDataCacheForCurrentDevice = data;
-        try {
-            const fileName = this.getMobileNotifyFileName();
-            await this.saveData(fileName, data);
-        } catch (error) {
-            console.error("Failed to write mobile notification record file:", error);
-            throw error;
-        }
     }
 
     public async loadMobileHabitNotifyData(update: boolean = false): Promise<Record<string, number[]>> {
-        try {
-            const notifyData = await this.loadNotifyData(update);
-            if (!notifyData.habit || typeof notifyData.habit !== 'object') {
-                notifyData.habit = {};
+        if (update || !this.mobileHabitNotifyDataCacheForCurrentDevice) {
+            let records = await this.loadData(this.getMobileHabitNotifyFileName());
+            if (records === null) {
+                // 旧版将各设备的习惯通知写进共享的 notify.json。
+                const legacy = await this.protectedStorage.load(NOTIFY_DATA_FILE, 'object');
+                const deviceRecords = legacy?.habit?.[this.getNotifyDeviceKey()];
+                records = deviceRecords && typeof deviceRecords === 'object' && !Array.isArray(deviceRecords) ? deviceRecords : {};
+                await this.saveMobileHabitNotifyData(records);
             }
-            const deviceKey = this.getNotifyDeviceKey();
-            if (!notifyData.habit[deviceKey] || typeof notifyData.habit[deviceKey] !== 'object') {
-                notifyData.habit[deviceKey] = {};
-            }
-            return notifyData.habit[deviceKey];
-        } catch (error) {
-            console.warn("Failed to read habit mobile notification records:", error);
-            return {};
+            this.mobileHabitNotifyDataCacheForCurrentDevice = records;
         }
+        return this.mobileHabitNotifyDataCacheForCurrentDevice;
     }
 
     public async saveMobileHabitNotifyData(data: Record<string, number[]>): Promise<void> {
-        try {
-            const notifyData = await this.loadNotifyData();
-            if (!notifyData.habit || typeof notifyData.habit !== 'object') {
-                notifyData.habit = {};
-            }
-            const deviceKey = this.getNotifyDeviceKey();
-            notifyData.habit[deviceKey] = data || {};
-            await this.saveNotifyData(notifyData);
-        } catch (error) {
-            console.error("Failed to write habit mobile notification records:", error);
-            throw error;
-        }
+        await this.saveData(this.getMobileHabitNotifyFileName(), data);
+        this.mobileHabitNotifyDataCacheForCurrentDevice = data;
     }
 
     public async getMobileHabitNotificationIds(habitId: string): Promise<number[]> {
@@ -1318,19 +1299,9 @@ export default class ReminderPlugin extends Plugin {
     }
 
     public async saveMobileHabitNotificationId(habitId: string, notificationId: number): Promise<void> {
-        try {
-            const data = await this.loadMobileHabitNotifyData();
-            if (!data[habitId]) {
-                data[habitId] = [];
-            }
-            if (!data[habitId].includes(notificationId)) {
-                data[habitId].push(notificationId);
-            }
-            await this.saveMobileHabitNotifyData(data);
-            console.log(`[MobileHabitNotification] Saved notification ID: habitId=${habitId}, notificationId=${notificationId}`);
-        } catch (error) {
-            console.warn("Failed to save habit mobile notification ID:", error);
-        }
+        const data = await this.loadMobileHabitNotifyData();
+        const ids = [...new Set([...(data[habitId] || []), notificationId])];
+        await this.saveMobileHabitNotifyData({ ...data, [habitId]: ids });
     }
 
     public async removeMobileHabitNotificationId(habitId: string, notificationId?: number): Promise<boolean> {
@@ -1421,20 +1392,9 @@ export default class ReminderPlugin extends Plugin {
      * @param notificationId 通知ID
      */
     public async saveMobileNotificationId(reminderId: string, notificationId: number): Promise<void> {
-        try {
-            const data = await this.loadMobileNotifyData();
-            if (!data[reminderId]) {
-                data[reminderId] = [];
-            }
-            // 避免重复添加
-            if (!data[reminderId].includes(notificationId)) {
-                data[reminderId].push(notificationId);
-            }
-            await this.saveMobileNotifyData(data);
-            console.log(`[MobileNotification] Saved notification ID: reminderId=${reminderId}, notificationId=${notificationId}`);
-        } catch (error) {
-            console.warn("Failed to save mobile notification ID:", error);
-        }
+        const data = await this.loadMobileNotifyData();
+        const ids = [...new Set([...(data[reminderId] || []), notificationId])];
+        await this.saveMobileNotifyData({ ...data, [reminderId]: ids });
     }
 
     /**
@@ -2393,6 +2353,7 @@ export default class ReminderPlugin extends Plugin {
         const oldAdvanceReminders = JSON.stringify(normalizeTimedTaskAdvanceReminders(this.settings?.timedTaskAdvanceReminders));
         const oldSkipWeekendMode = this.settings?.reminderSkipWeekendMode;
         const oldSkipHolidays = this.settings?.reminderSkipHolidays === true;
+        const oldSystemNotification = this.settings?.reminderSystemNotification !== false;
         settings.taskListSortMenuMode = settings.taskListSortMenuMode === 'top' ? 'top' : 'bottom';
         settings.timedTaskAdvanceReminders = normalizeTimedTaskAdvanceReminders(settings.timedTaskAdvanceReminders);
         await this.saveData(SETTINGS_FILE, settings);
@@ -2407,7 +2368,8 @@ export default class ReminderPlugin extends Plugin {
         const reminderRuleChanged =
             oldAdvanceReminders !== JSON.stringify(settings.timedTaskAdvanceReminders) ||
             oldSkipWeekendMode !== settings.reminderSkipWeekendMode ||
-            oldSkipHolidays !== (settings.reminderSkipHolidays === true);
+            oldSkipHolidays !== (settings.reminderSkipHolidays === true) ||
+            oldSystemNotification !== (settings.reminderSystemNotification !== false);
         if (this.isInMobileApp && reminderRuleChanged) {
             void this.queueMobileNotificationRebuild();
         }
@@ -4752,11 +4714,7 @@ export default class ReminderPlugin extends Plugin {
         this.desktopEmails.start();
         this.frontendReminders.start();
         if (this.isInMobileApp) {
-            void this.loadSubscriptionData().then(data => {
-                if (Object.values(data?.subscriptions || {}).some((subscription: any) => subscription?.enabled && subscription.type === 'dida')) {
-                    return this.queueMobileNotificationRebuild();
-                }
-            }).catch(error => console.warn('Failed to load mobile subscription reminder schedules:', error));
+            void this.queueMobileNotificationRebuild();
         }
     }
 
@@ -5497,9 +5455,6 @@ export default class ReminderPlugin extends Plugin {
                 reloads.push(this.loadSubscriptionData(true));
             }
             if (has('pomodoros')) reloads.push(PomodoroRecordManager.getInstance(this).reloadRecords());
-            if (this.isInMobileApp && has('mobileNotifications')) {
-                reloads.push(this.loadMobileNotifyData(true), this.loadMobileHabitNotifyData(true));
-            }
             await Promise.all(reloads);
             if (this.storageDisposed) return;
             if (snapshot) {
@@ -5515,7 +5470,7 @@ export default class ReminderPlugin extends Plugin {
             }));
             if (habitsChanged) window.dispatchEvent(new CustomEvent('habitUpdated'));
 
-            if (this.isInMobileApp && !subscriptionsOnly && (remindersChanged || has('mobileNotifications'))) {
+            if (this.isInMobileApp && !subscriptionsOnly && remindersChanged) {
                 await this.queueMobileNotificationRebuild();
             }
 
@@ -5524,13 +5479,40 @@ export default class ReminderPlugin extends Plugin {
         }
     }
     private queueMobileNotificationRebuild(): Promise<void> {
-        this.mobileNotificationRebuild = this.mobileNotificationRebuild.then(() => this.rebuildMobileNotificationPlans());
-        return this.mobileNotificationRebuild;
+        return this.runMobileNotificationOperation(() => this.rebuildMobileNotificationPlans(), undefined);
+    }
+
+    private runMobileNotificationOperation<T>(operation: () => Promise<T>, fallback: T): Promise<T> {
+        if (!this.isInMobileApp || this.storageDisposed) return Promise.resolve(fallback);
+
+        const run = async () => {
+            if (this.storageDisposed) return fallback;
+            await this.loadMobileNotifyData(true);
+            this.mobileHabitNotifyDataCacheForCurrentDevice = null;
+            if (this.storageDisposed) return fallback;
+            return operation();
+        };
+        // 取消旧通知、注册新通知和保存 ID 必须在同一队列中完成。
+        const pending = this.mobileNotificationOperations.then(() => {
+            const lockName = this.getWorkspaceScopedChannelName('task-note-mobile-notifications');
+            return navigator.locks ? navigator.locks.request(lockName, run) : run();
+        }).catch(error => {
+            this.mobileNotificationPlansCache = null;
+            this.mobileHabitNotificationPlansCache = null;
+            console.warn('Failed to update mobile notification schedules:', error);
+            return fallback;
+        });
+        this.mobileNotificationOperations = pending;
+        return pending;
     }
 
     private async rebuildMobileNotificationPlans(): Promise<void> {
         if (this.storageDisposed) return;
         try {
+            if (!await this.getReminderSystemNotificationEnabled()) {
+                await this.cancelAllCurrentDeviceMobileNotifications();
+                return;
+            }
             const reminders = await getAllReminders(this, undefined, false, 'none', { strict: true });
             const tasks = Object.values(reminders).filter((task: any) => !task?.isSubscribed || task.subscriptionType === 'dida');
             const taskPlan = this.buildMobileNotificationPlan(tasks, 7);
@@ -5552,18 +5534,19 @@ export default class ReminderPlugin extends Plugin {
                 this.isSameMobileNotificationPlan(this.mobileHabitNotificationPlansCache, habitPlan)
             )) return;
 
-            await this.cancelAllCurrentDeviceMobileNotifications();
+            if (!await this.cancelAllCurrentDeviceMobileNotifications()) return;
+            let scheduledAll = true;
             for (const [plan, source] of [[taskPlan, reminders], [habitPlan, habits]] as const) {
                 for (const [id, times] of Object.entries(plan)) {
-                    try {
-                        await this.scheduleMobileNotificationsAtTimes(source[id], times);
-                    } catch (error) {
-                        console.warn(`Failed to rebuild mobile notifications for ${id}:`, error);
-                    }
+                    const pendingTimes = times.filter(time => Date.parse(time) > Date.now());
+                    const scheduled = await this.scheduleMobileNotificationsAtTimes(source[id], pendingTimes);
+                    if (scheduled.length !== pendingTimes.length) scheduledAll = false;
                 }
             }
-            this.mobileNotificationPlansCache = taskPlan;
-            this.mobileHabitNotificationPlansCache = habitPlan;
+            if (scheduledAll) {
+                this.mobileNotificationPlansCache = taskPlan;
+                this.mobileHabitNotificationPlansCache = habitPlan;
+            }
         } catch (error) {
             console.warn('Failed to rebuild mobile notification plans:', error);
         }
@@ -5576,212 +5559,106 @@ export default class ReminderPlugin extends Plugin {
 
     // ==================== 移动端定时通知管理 ====================
 
-    /**
-     * 为提醒设置移动端系统定时通知
-     * @param reminder 提醒对象
-     * @param daysLimit 限制天数，只计算未来指定天数内的通知（默认7天），设为0表示不限制
-     * @returns 通知ID（如果设置成功）
-     */
-    public async scheduleMobileNotification(reminder: any, daysLimit: number = 7): Promise<number | undefined> {
-        if (!this.isInMobileApp) return;
-        if (!reminder || !reminder.id || reminder.completed || reminder.kanbanStatus === 'abandoned') return;
-        if (typeof reminder.id === 'string' && reminder.id.startsWith('habit')) return;
-
-        // 获取系统通知启用状态
-        const systemNotificationEnabled = await this.getReminderSystemNotificationEnabled();
-        if (!systemNotificationEnabled) return;
-
-        try {
-            // 计算最近的提醒时间
-            const nextNotifyTime = this.calculateNextNotificationTime(reminder, daysLimit);
-            if (!nextNotifyTime) return;
-
-            // 如果时间在过去，不发送
-            if (nextNotifyTime.getTime() <= Date.now()) return;
-
-            // 统一走按时间点调度逻辑，确保任务名后可附加“(提醒备注)”
-            await this.cancelMobileNotification(reminder.id);
-            const ids = await this.scheduleMobileNotificationsAtTimes(reminder, [nextNotifyTime.toISOString()]);
-            return ids[0];
-        } catch (error) {
-            console.warn("[MobileNotification] Failed to set scheduled notification:", error);
+    public scheduleMobileNotification(reminder: any, daysLimit: number = 7): Promise<number | undefined> {
+        if (!reminder?.id || reminder.completed || reminder.kanbanStatus === 'abandoned' || reminder.id.startsWith('habit')) {
+            return Promise.resolve(undefined);
         }
+        return this.runMobileNotificationOperation(async () => {
+            const time = this.calculateNextNotificationTime(reminder, daysLimit);
+            if (!time || time.getTime() <= Date.now() || !await this.getReminderSystemNotificationEnabled()) return;
+            const [id] = await this.replaceMobileNotificationPlan(reminder, [time]);
+            return id;
+        }, undefined);
     }
 
-    /**
-     * 为提醒设置所有未来的移动端系统定时通知
-     * @param reminder 提醒对象
-     * @param daysLimit 限制天数，只计算未来指定天数内的通知（默认7天），设为0表示不限制
-     * @returns 所有设置成功的通知ID数组
-     */
-    public async scheduleAllMobileNotifications(reminder: any, daysLimit: number = 7): Promise<number[]> {
-        if (!this.isInMobileApp) return [];
-        if (!reminder || !reminder.id || reminder.completed || reminder.kanbanStatus === 'abandoned') return [];
-        if (typeof reminder.id === 'string' && reminder.id.startsWith('habit')) return [];
+    public scheduleAllMobileNotifications(reminder: any, daysLimit: number = 7): Promise<number[]> {
+        if (!reminder?.id || reminder.completed || reminder.kanbanStatus === 'abandoned' || reminder.id.startsWith('habit')) {
+            return Promise.resolve([]);
+        }
+        return this.runMobileNotificationOperation(async () => {
+            const times = await this.getReminderSystemNotificationEnabled() ? this.calculateAllNotificationTimes(reminder, daysLimit) : [];
+            return this.replaceMobileNotificationPlan(reminder, times);
+        }, []);
+    }
 
-        // 获取系统通知启用状态
-        const systemNotificationEnabled = await this.getReminderSystemNotificationEnabled();
-        if (!systemNotificationEnabled) return [];
+    public scheduleAllMobileHabitNotifications(habit: any, daysLimit: number = 7): Promise<number[]> {
+        if (!habit?.id?.startsWith('habit')) return Promise.resolve([]);
+        return this.runMobileNotificationOperation(async () => {
+            const times = !habit.completed && await this.getReminderSystemNotificationEnabled()
+                ? this.calculateHabitNotificationTimes(habit, daysLimit) : [];
+            return this.replaceMobileNotificationPlan(habit, times);
+        }, []);
+    }
 
-        try {
-            // 计算所有未来的提醒时间
-            const allNotifyTimes = this.calculateAllNotificationTimes(reminder, daysLimit);
-            if (allNotifyTimes.length === 0) {
-                await this.cancelMobileNotification(reminder.id);
-                return [];
+    private async replaceMobileNotificationPlan(reminder: any, times: Date[]): Promise<number[]> {
+        if (!await this.cancelMobileNotificationNow(reminder.id)) return [];
+        const future = times.filter(time => time.getTime() > Date.now()).map(time => time.toISOString());
+        if (!future.length) return [];
+
+        const ids = await this.scheduleMobileNotificationsAtTimes(reminder, future);
+        if (ids.length === future.length) {
+            if (reminder.id.startsWith('habit')) {
+                (this.mobileHabitNotificationPlansCache ??= {})[reminder.id] = future;
+            } else {
+                (this.mobileNotificationPlansCache ??= {})[reminder.id] = future;
             }
-
-            // 先取消已存在的通知
-            await this.cancelMobileNotification(reminder.id);
-            // 统一走按时间点调度逻辑，确保任务名后可附加“(提醒备注)”
-            return await this.scheduleMobileNotificationsAtTimes(
-                reminder,
-                allNotifyTimes.map((time) => time.toISOString())
-            );
-        } catch (error) {
-            console.warn("[MobileNotification] Failed to set all scheduled notifications:", error);
-            return [];
         }
+        return ids;
     }
 
-    public async scheduleAllMobileHabitNotifications(habit: any, daysLimit: number = 7): Promise<number[]> {
-        if (!this.isInMobileApp) return [];
-        if (!habit || !habit.id || habit.completed) return [];
-        if (!(typeof habit.id === 'string' && habit.id.startsWith('habit'))) return [];
-
-        // 已放弃或已结束的习惯不设置通知，并清理已存在的通知
-        if (habit.abandoned === true) {
-            await this.cancelMobileNotification(habit.id);
-            return [];
-        }
-        const today = getLogicalDateString();
-        if (habit.endDate && habit.endDate < today) {
-            await this.cancelMobileNotification(habit.id);
-            return [];
-        }
-
-        const systemNotificationEnabled = await this.getReminderSystemNotificationEnabled();
-        if (!systemNotificationEnabled) return [];
-
-        try {
-            const allNotifyTimes = this.calculateHabitNotificationTimes(habit, daysLimit);
-            if (allNotifyTimes.length === 0) {
-                await this.cancelMobileNotification(habit.id);
-                return [];
-            }
-
-            await this.cancelMobileNotification(habit.id);
-            const isoTimes = allNotifyTimes.map((t) => t.toISOString());
-            return await this.scheduleMobileNotificationsAtTimes(habit, isoTimes);
-        } catch (error) {
-            console.warn("[MobileHabitNotification] Failed to set all scheduled notifications:", error);
-            return [];
-        }
-    }
-
-    /**
-     * 取消提醒的移动端系统通知
-     * @param reminderIdOrReminder 提醒ID或提醒对象
-     */
     public async cancelMobileNotification(reminderIdOrReminder: string | any): Promise<void> {
-        if (!this.isInMobileApp) return;
-
-        try {
-            let reminderId: string | undefined;
-            let notificationIds: number[] = [];
-            let isHabit = false;
-
-            if (typeof reminderIdOrReminder === 'string') {
-                reminderId = reminderIdOrReminder;
-                isHabit = reminderId.startsWith('habit');
-            } else if (reminderIdOrReminder?.id) {
-                reminderId = reminderIdOrReminder.id;
-                isHabit = reminderId.startsWith('habit');
-            }
-
-            if (reminderId) {
-                if (isHabit) {
-                    const habitIds = await this.getMobileHabitNotificationIds(reminderId);
-                    const legacyTaskIds = await this.getMobileNotificationIds(reminderId);
-                    notificationIds = [...new Set([...(habitIds || []), ...(legacyTaskIds || [])])];
-                } else {
-                    notificationIds = await this.getMobileNotificationIds(reminderId);
-                }
-            }
-
-            // 取消所有与该提醒相关的通知
-            for (const notificationId of notificationIds) {
-                try {
-                    cancelNotification(notificationId);
-                } catch (e) {
-                    console.warn(`[MobileNotification] Failed to cancel notification: reminderId=${reminderId}, notificationId=${notificationId}`, e);
-                }
-            }
-
-            // 从 notify.json 中移除记录
-            if (reminderId) {
-                if (isHabit) {
-                    await this.removeMobileHabitNotificationId(reminderId);
-                    // 兼容清理：历史版本里习惯通知可能误存到任务记录
-                    await this.removeMobileNotificationId(reminderId);
-                } else {
-                    await this.removeMobileNotificationId(reminderId);
-                }
-
-                // 【修复：同步更新内存计划快照，避免删除任务或习惯后触发无谓的通知全量重建】
-                if (this.mobileNotificationPlansCache && this.mobileNotificationPlansCache[reminderId]) {
-                    delete this.mobileNotificationPlansCache[reminderId];
-                }
-                if (this.mobileHabitNotificationPlansCache && this.mobileHabitNotificationPlansCache[reminderId]) {
-                    delete this.mobileHabitNotificationPlansCache[reminderId];
-                }
-            }
-        } catch (error) {
-            console.warn("[MobileNotification] Failed to cancel notification:", error);
-        }
+        const id = typeof reminderIdOrReminder === 'string' ? reminderIdOrReminder : reminderIdOrReminder?.id;
+        if (id) await this.runMobileNotificationOperation(() => this.cancelMobileNotificationNow(id), false);
     }
 
-    /**
-     * 取消当前设备记录的所有移动端系统通知，并清空通知ID记录。
-     * 用于同步后重建通知前的全量清理，避免已删除任务的残留通知。
-     */
-    public async cancelAllCurrentDeviceMobileNotifications(): Promise<number> {
-        if (!this.isInMobileApp) return 0;
+    private async cancelMobileNotificationNow(id: string): Promise<boolean> {
+        const tasks = await this.loadMobileNotifyData();
+        const habits = id.startsWith('habit') ? await this.loadMobileHabitNotifyData() : {};
+        const ids = new Set([...(tasks[id] || []), ...(habits[id] || []), ...(this.unrecordedMobileNotificationIds.get(id) || [])]);
+        if (this.mobileNotificationPlansCache) delete this.mobileNotificationPlansCache[id];
+        if (this.mobileHabitNotificationPlansCache) delete this.mobileHabitNotificationPlansCache[id];
+        if (!this.cancelNativeReminderNotifications(ids)) return false;
 
-        try {
-            const allNotificationMap = await this.getAllMobileNotificationIds();
-            const allHabitNotificationMap = await this.getAllMobileHabitNotificationIds();
-            const idSet = new Set<any>();
-
-            Object.values(allNotificationMap).forEach((ids) => {
-                (ids || []).forEach((id) => {
-                    if (id !== undefined && id !== null) idSet.add(id);
-                });
-            });
-            Object.values(allHabitNotificationMap).forEach((ids) => {
-                (ids || []).forEach((id) => {
-                    if (id !== undefined && id !== null) idSet.add(id);
-                });
-            });
-
-            let canceledCount = 0;
-            for (const notificationId of idSet) {
-                try {
-                    cancelNotification(notificationId);
-                    canceledCount++;
-                } catch (e) {
-                    console.warn(`[MobileNotification] Failed to cancel all notifications: notificationId=${notificationId}`, e);
-                }
-            }
-
-            // 无论系统取消是否部分失败，都清空本地记录，防止脏数据阻塞后续重建
-            await this.clearAllMobileNotificationIds();
-            await this.clearAllMobileHabitNotificationIds();
-            return canceledCount;
-        } catch (error) {
-            console.warn("[MobileNotification] Failed to cancel all notifications for current device:", error);
-            return 0;
+        this.unrecordedMobileNotificationIds.delete(id);
+        if (id in tasks) {
+            const remaining = { ...tasks };
+            delete remaining[id];
+            await this.saveMobileNotifyData(remaining);
         }
+        if (id in habits) {
+            const remaining = { ...habits };
+            delete remaining[id];
+            await this.saveMobileHabitNotifyData(remaining);
+        }
+        return true;
+    }
+
+    /** 全量重建前，取消当前设备仍可追踪的系统通知。 */
+    private async cancelAllCurrentDeviceMobileNotifications(): Promise<boolean> {
+        const tasks = await this.loadMobileNotifyData();
+        const habits = await this.loadMobileHabitNotifyData();
+        const ids = new Set([...Object.values(tasks).flat(), ...Object.values(habits).flat(),
+            ...[...this.unrecordedMobileNotificationIds.values()].flat()]);
+        this.mobileNotificationPlansCache = null;
+        this.mobileHabitNotificationPlansCache = null;
+        if (!this.cancelNativeReminderNotifications(ids)) return false;
+
+        this.unrecordedMobileNotificationIds.clear();
+        if (Object.keys(tasks).length) await this.saveMobileNotifyData({});
+        if (Object.keys(habits).length) await this.saveMobileHabitNotifyData({});
+        return true;
+    }
+
+    private cancelNativeReminderNotifications(ids: Set<number>): boolean {
+        let success = true;
+        for (const id of ids) {
+            if (!cancelNotification(id)) success = false;
+        }
+        if (!success) {
+            this.mobileNotificationPlansCache = null;
+            this.mobileHabitNotificationPlansCache = null;
+        }
+        return success;
     }
 
     /**
@@ -5789,7 +5666,7 @@ export default class ReminderPlugin extends Plugin {
      * @param reminder 提醒对象
      * @param isoTimes ISO 字符串数组
      */
-    public async scheduleMobileNotificationsAtTimes(reminder: any, isoTimes: string[]): Promise<number[]> {
+    private async scheduleMobileNotificationsAtTimes(reminder: any, isoTimes: string[]): Promise<number[]> {
         if (!this.isInMobileApp) return [];
         if (!reminder || !reminder.id) return [];
 
@@ -5832,12 +5709,13 @@ export default class ReminderPlugin extends Plugin {
         }
 
         const notificationIds: number[] = [];
-        for (const iso of (isoTimes || [])) {
+        for (const time of new Set(isoTimes.map(iso => Date.parse(iso)))) {
+            if (this.storageDisposed) break;
             try {
-                const scheduledTime = new Date(iso);
-                if (isNaN(scheduledTime.getTime())) continue;
+                if (!Number.isFinite(time)) continue;
                 // 跳过已经过去的时间
-                if (scheduledTime.getTime() <= Date.now()) continue;
+                if (time <= Date.now()) continue;
+                const scheduledTime = new Date(time);
 
                 const title = isHabit ? "🌱" + i18n('habitReminder') : `⏰ ${i18n("timeReminderNotification")}`;
 
@@ -5863,13 +5741,23 @@ export default class ReminderPlugin extends Plugin {
                     scheduledTime
                 );
 
-                if (notificationId !== undefined) {
+                if (typeof notificationId !== 'number' || !Number.isFinite(notificationId) || notificationId < 0) continue;
+
+                try {
                     if (isHabit) {
                         await this.saveMobileHabitNotificationId(reminder.id, notificationId);
                     } else {
                         await this.saveMobileNotificationId(reminder.id, notificationId);
                     }
                     notificationIds.push(notificationId);
+                } catch (error) {
+                    // 系统已接收通知，但 ID 写盘失败。先撤回，撤回失败时在本次运行中保留 ID 供下次清理。
+                    if (!cancelNotification(notificationId)) {
+                        const pending = this.unrecordedMobileNotificationIds.get(reminder.id) || [];
+                        this.unrecordedMobileNotificationIds.set(reminder.id, [...pending, notificationId]);
+                    }
+                    console.warn('[MobileNotification] Failed to save the scheduled notification ID:', error);
+                    break;
                 }
             } catch (e) {
                 console.warn("[MobileNotification] Failed to schedule notification at time:", e);
@@ -6319,80 +6207,19 @@ export default class ReminderPlugin extends Plugin {
      * @param daysLimit 限制天数，只计算未来指定天数内的通知（默认7天），设为0表示不限制
      */
     public async updateMobileNotification(reminder: any, oldReminder?: any, daysLimit: number = 7): Promise<void> {
-        if (!this.isInMobileApp) return;
         if (!reminder?.id) return;
+        await this.runMobileNotificationOperation(async () => {
+            if (oldReminder?.id && oldReminder.id !== reminder.id && !await this.cancelMobileNotificationNow(oldReminder.id)) return;
 
-        try {
-            const isHabit = typeof reminder.id === 'string' && reminder.id.startsWith('habit');
-
-            // 检查是否需要取消旧通知
-            if (oldReminder?.id) {
-                const timeChanged =
-                    oldReminder.date !== reminder.date ||
-                    oldReminder.time !== reminder.time ||
-                    JSON.stringify(oldReminder.reminderTimes) !== JSON.stringify(reminder.reminderTimes);
-
-                const completedChanged = !oldReminder.completed && reminder.completed;
-
-                // 习惯：已放弃状态变更时也需要取消旧通知，否则旧通知仍会在手机端触发
-                const abandonedChanged = isHabit && !oldReminder.abandoned && reminder.abandoned === true;
-
-                if (timeChanged || completedChanged || abandonedChanged) {
-                    await this.cancelMobileNotification(oldReminder.id);
-                }
-            } else if (reminder.completed) {
-                // 如果没有旧提醒数据，但当前任务已完成，也取消通知
-                await this.cancelMobileNotification(reminder.id);
-            } else if (isHabit && reminder.abandoned === true) {
-                // 如果没有旧提醒数据，但当前习惯已放弃，也取消通知
-                await this.cancelMobileNotification(reminder.id);
+            const isHabit = reminder.id.startsWith('habit');
+            const inactive = reminder.completed || (isHabit ? reminder.abandoned === true : reminder.kanbanStatus === 'abandoned');
+            let times: Date[] = [];
+            if (!inactive && await this.getReminderSystemNotificationEnabled()) {
+                times = isHabit ? this.calculateHabitNotificationTimes(reminder, daysLimit)
+                    : this.calculateAllNotificationTimes(reminder, daysLimit);
             }
-
-            // 如果已完成或已放弃，不需要设置新通知
-            if (reminder.completed || (isHabit && reminder.abandoned === true)) {
-                console.log(`[MobileNotification] ${reminder.completed ? 'completed' : 'abandoned'}; skipping notification: id=${reminder.id}`);
-                // 同步从计划快照中移除（通过 ID 前缀区分习惯与任务）
-                if (isHabit) {
-                    if (this.mobileHabitNotificationPlansCache && this.mobileHabitNotificationPlansCache[reminder.id]) {
-                        delete this.mobileHabitNotificationPlansCache[reminder.id];
-                    }
-                } else {
-                    if (this.mobileNotificationPlansCache && this.mobileNotificationPlansCache[reminder.id]) {
-                        delete this.mobileNotificationPlansCache[reminder.id];
-                    }
-                }
-                return;
-            }
-
-            // 为所有未来的提醒时间设置通知（默认限制7天内）
-            if (isHabit) {
-                await this.scheduleAllMobileHabitNotifications(reminder, daysLimit);
-            } else {
-                await this.scheduleAllMobileNotifications(reminder, daysLimit);
-            }
-
-            // 【修复：本地保存时同步更新计划快照，防止与 onDataChanged 冲突导致误判及通知残留】
-            const times = (isHabit ? this.calculateHabitNotificationTimes(reminder, daysLimit) : this.calculateAllNotificationTimes(reminder, daysLimit))
-                .map((time) => time.toISOString())
-                .sort();
-            if (times.length > 0) {
-                if (isHabit) {
-                    if (!this.mobileHabitNotificationPlansCache) this.mobileHabitNotificationPlansCache = {};
-                    this.mobileHabitNotificationPlansCache[reminder.id] = times;
-                } else {
-                    if (!this.mobileNotificationPlansCache) this.mobileNotificationPlansCache = {};
-                    this.mobileNotificationPlansCache[reminder.id] = times;
-                }
-            } else {
-                if (isHabit) {
-                    if (this.mobileHabitNotificationPlansCache && this.mobileHabitNotificationPlansCache[reminder.id]) delete this.mobileHabitNotificationPlansCache[reminder.id];
-                } else {
-                    if (this.mobileNotificationPlansCache && this.mobileNotificationPlansCache[reminder.id]) delete this.mobileNotificationPlansCache[reminder.id];
-                }
-            }
-        } catch (error) {
-            console.warn("[MobileNotification] Failed to update notification:", error);
-        }
+            await this.replaceMobileNotificationPlan(reminder, times);
+        }, undefined);
     }
 
     /**

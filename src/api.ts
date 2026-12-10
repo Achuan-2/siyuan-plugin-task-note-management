@@ -798,12 +798,14 @@ export async function sendNotification(
  * 取消指定 ID 的通知
  * @param id 通知 ID（由 sendNotification 返回）
  */
-export function cancelNotification(id: number | undefined | null): void {
-    if (id === undefined || id === null) return;
+export function cancelNotification(id: number | undefined | null): boolean {
+    if (id === undefined || id === null) return true;
     try {
         platformUtils.cancelNotification(id);
+        return true;
     } catch (error) {
         console.warn("Failed to cancel notification:", error);
+        return false;
     }
 }
 

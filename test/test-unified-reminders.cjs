@@ -136,8 +136,12 @@ test('移动端通知计划包含滴答提醒，移除远端提醒后重建并�
     const host = Object.assign(new MobileHost(), {
         habitDataCache: {}, getLinkedTaskPomodoroStatsSnapshot: () => new Map(),
         getReminderSkipHolidayDataSnapshot: () => ({}), canReminderNotifyOnDate: () => true,
-        cancelAllCurrentDeviceMobileNotifications: async () => { calls.push('cancel'); },
-        scheduleMobileNotificationsAtTimes: async (task, times) => { calls.push([task.id, ...times]); },
+        getReminderSystemNotificationEnabled: async () => true,
+        cancelAllCurrentDeviceMobileNotifications: async () => { calls.push('cancel'); return true; },
+        scheduleMobileNotificationsAtTimes: async (task, times) => {
+            calls.push([task.id, ...times]);
+            return times.map((_, index) => index + 1);
+        },
     });
     const local = ['local', new Date('2026-10-08T10:00').toISOString()];
     await host.rebuildMobileNotificationPlans();
