@@ -1547,6 +1547,18 @@
                             description: i18n('pomodoroEndPopupWindowDesc'),
                         },
                         {
+                            key: 'pomodoroShortBreakPopupWindow',
+                            value: settings.pomodoroShortBreakPopupWindow,
+                            type: 'checkbox',
+                            title: i18n('pomodoroShortBreakPopupWindow'),
+                        },
+                        {
+                            key: 'pomodoroLongBreakPopupWindow',
+                            value: settings.pomodoroLongBreakPopupWindow,
+                            type: 'checkbox',
+                            title: i18n('pomodoroLongBreakPopupWindow'),
+                        },
+                        {
                             key: 'pomodoroCompletionNotePopup',
                             value: settings.pomodoroCompletionNotePopup,
                             type: 'checkbox',
@@ -1745,6 +1757,12 @@
                             type: 'checkbox',
                             title: i18n('randomRestPopupWindow'),
                             description: i18n('randomRestPopupWindowDesc'),
+                        },
+                        {
+                            key: 'randomRestShowCloseButton',
+                            value: settings.randomRestShowCloseButton,
+                            type: 'checkbox',
+                            title: i18n('randomRestShowCloseButton'),
                         },
                         {
                             key: 'randomRestMinInterval',
@@ -2534,15 +2552,15 @@
         }
 
         // 特殊逻辑：番茄钟设置变更
-        if (key.startsWith('randomRest')) {
+        if (key.startsWith('randomRest') || key === 'pomodoroShortBreakPopupWindow' || key === 'pomodoroLongBreakPopupWindow') {
             (async () => {
                 try {
                     const pomodoroSettings = await plugin.getPomodoroSettings(settings);
-                    PomodoroManager.getInstance().applyRandomRestSettings(pomodoroSettings, {
+                    PomodoroManager.getInstance().applyRestSettings(pomodoroSettings, {
                         syncEnabled: key === 'randomRestEnabled',
                     });
                 } catch (error) {
-                    console.error("Failed to apply random microbreak settings:", error);
+                    console.error("Failed to apply rest settings:", error);
                 }
             })();
         } else if (

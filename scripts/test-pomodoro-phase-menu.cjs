@@ -14,8 +14,8 @@ const names = ['showNativeSwitchMenuPopup', 'openPomodoroSettings', 'callMethod'
     'setBrowserWindowFullscreen', 'setupBrowserWindowFullscreen', 'exitFullscreen', 'getMiniWindowStyle',
     'getCurrentState', 'updateBrowserWindowContent', 'formatTime',
     'toggleBrowserWindowMiniMode', 'toggleBrowserWindowDock',
-    'toggleRandomRest', 'persistRandomRestEnabled', 'applyRandomRestSettings', 'ensureRandomRestAudioInitialized', 'startRandomRestTimer',
-    'stopRandomRestTimer', 'calculateNextRandomRestTime', 'checkRandomRestTrigger',
+    'toggleRandomRest', 'persistRandomRestEnabled', 'applyRestSettings', 'ensureRandomRestAudioInitialized', 'startRandomRestTimer',
+    'stopRandomRestTimer', 'calculateNextRandomRestTime', 'checkRandomRestTrigger', 'isBreakPopupEnabled', 'closeRestPopup',
     'updateSwitchMenuContent', 'updateRandomRestToggleButton', 'updateSettings', 'shouldUseGlobalPomodoroWindow'];
 const methods = timerClass.members.filter(node => names.includes(node.name?.getText(ast)))
     .map(node => node.getText(ast)).join('\n');
@@ -389,7 +389,7 @@ test('插件设置开启或关闭随机微休息时不影响当前正在计时�
     assert.equal(view.activeIntervals.size, 1);
 
     // 在插件设置中关闭随机微休息（全局默认时长为 25 分钟，但当前任务是 15 分钟）
-    view.timer.applyRandomRestSettings({
+    view.timer.applyRestSettings({
         workDuration: 25,
         randomRestEnabled: false,
         randomRestMinInterval: 3,
@@ -413,7 +413,7 @@ test('插件设置开启或关闭随机微休息时不影响当前正在计时�
     assert.equal(view.actions.includes('loadURL'), false);
 
     // 在插件设置中重新开启随机微休息，重复同步保持幂等且不重置下次触发时间
-    view.timer.applyRandomRestSettings({
+    view.timer.applyRestSettings({
         workDuration: 25,
         randomRestEnabled: true,
         randomRestMinInterval: 3,
@@ -429,7 +429,7 @@ test('插件设置开启或关闭随机微休息时不影响当前正在计时�
     assert.equal(view.activeIntervals.size, 1);
     assert.ok(scheduledTrigger > Date.now());
 
-    view.timer.applyRandomRestSettings({
+    view.timer.applyRestSettings({
         workDuration: 25,
         randomRestEnabled: true,
         randomRestMinInterval: 3,
@@ -447,7 +447,7 @@ test('插件设置开启或关闭随机微休息时不影响当前正在计时�
 
 test('修改其他随机微休息参数时不会覆盖当前任务在更多菜单中手动关闭的状态', () => {
     const view = fixture({ randomRestEnabled: false, isRunning: true, isPaused: false, isWorkPhase: true });
-    view.timer.applyRandomRestSettings({
+    view.timer.applyRestSettings({
         randomRestEnabled: true,
         randomRestMinInterval: 4,
         randomRestMaxInterval: 6,

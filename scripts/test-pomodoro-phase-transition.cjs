@@ -11,7 +11,9 @@ const timerClass = ast.statements.find(node => ts.isClassDeclaration(node) && no
 const names = ['completePhase', 'completeBreakPhase', 'autoSwitchToBreak', 'autoSwitchToWork',
     'reconcileTimerState', 'stopForAutoTransition', 'getWorkSessionStartDate', 'ensureActiveWorkSessionStarted',
     'finishActiveWorkSession', 'recordCompletedWorkPhase', 'recordCompletedBreakPhase',
-    'playAudioWithoutBlocking', 'playPhaseBackgroundAudio', 'resetPhaseTracking', 'startTimer', 'resumeTimer'];
+    'playAudioWithoutBlocking', 'playPhaseBackgroundAudio', 'resetPhaseTracking', 'startTimer', 'resumeTimer',
+    'openBreakPopup', 'isBreakPopupEnabled', 'openRandomRestWindow', 'closeRestPopup', 'openRestPopup',
+    'openSiyuanDialog', 'openRestBrowserWindow', 'formatTime'];
 const methods = timerClass.members.filter(node => names.includes(node.name?.getText(ast)))
     .map(node => node.getText(ast)).join('\n');
 const code = ts.transpileModule(`class PomodoroTimer { ${methods} }`, {
@@ -26,22 +28,57 @@ function deferred() {
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function fixture({ autoMode = false, isWorkPhase = true, isCountUp = false,
-    isLongBreak = false, completedPomodoros = 0, audioInitialized = true } = {}) {
+    isLongBreak = false, completedPomodoros = 0, audioInitialized = true, frontend = 'browser-desktop' } = {}) {
     let now = 1_800_000_000_000;
     let nextId = 1;
     const intervals = new Map();
     const timeouts = new Map();
     const save = deferred(), audio = deferred(), init = deferred(), start = deferred();
-    const calls = { records: [], starts: [], sounds: [], displays: [], notes: [], errors: [] };
+    const calls = { records: [], starts: [], sounds: [], displays: [], notes: [], errors: [],
+        restPopups: [], endPopups: [] };
     const clock = class extends Date { static now() { return now; } constructor(...args) { super(...(args.length ? args : [now])); } };
     const window = {
         setInterval: callback => { const id = nextId++; intervals.set(id, callback); return id; },
         setTimeout: callback => { const id = nextId++; timeouts.set(id, callback); return id; }
     };
+    class Dialog {
+        constructor(options) {
+            this.options = options;
+            this.countdown = options.content.includes('data-rest-countdown') ? { textContent: '' } : null;
+            this.closeIcon = { classList: new Set(['fn__none']) };
+            this.closeIcon.classList.toggle = (token, hidden) => {
+                if (hidden) this.closeIcon.classList.add(token);
+                else this.closeIcon.classList.delete(token);
+            };
+            this.element = { querySelector: selector => selector === '.b3-dialog__close' ? this.closeIcon : this.countdown };
+            calls.restPopups.push(this);
+        }
+        destroy() { this.closed = true; this.options.destroyCallback?.(); }
+    }
+    if (frontend === 'desktop') {
+        const { EventEmitter } = require('node:events');
+        class BrowserWindow extends EventEmitter {
+            constructor(options) {
+                super();
+                this.options = options;
+                this.webContents = new EventEmitter();
+                calls.restPopups.push(this);
+            }
+            setMenu() {}
+            isDestroyed() { return this.closed; }
+            destroy() { this.closed = true; this.emit('closed'); }
+            async loadURL(url) { this.html = decodeURIComponent(url.split(',')[1]); }
+        }
+        window.require = () => ({ remote: { BrowserWindow, screen: {
+            getPrimaryDisplay: () => ({ workAreaSize: { width: 1200, height: 800 } })
+        } } });
+    }
     const Timer = new Function('window', 'Date', 'i18n', 'showMessage', 'setTimeout', 'clearTimeout', 'clearInterval', 'console',
+        'getFrontend', 'Dialog', 'renderPomodoroIcons', 'setInterval',
         `${code}; return PomodoroTimer;`)(window, clock, key => key, () => {}, window.setTimeout,
         id => timeouts.delete(id), id => intervals.delete(id),
-        { warn: (...args) => calls.errors.push(args), error: (...args) => calls.errors.push(args) });
+        { warn: (...args) => calls.errors.push(args), error: (...args) => calls.errors.push(args) },
+        () => frontend, Dialog, text => text, window.setInterval);
     Timer.browserWindowInstance = { isDestroyed: () => false };
     const settings = { workDuration: 25, breakDuration: 5, longBreakDuration: 15 };
     const duration = isWorkPhase ? 25 : isLongBreak ? 15 : 5;
@@ -66,10 +103,14 @@ function fixture({ autoMode = false, isWorkPhase = true, isCountUp = false,
             startWorkSession(...args) { calls.starts.push(args); return start.promise; }
         },
         updateDisplay() { calls.displays.push({ work: this.isWorkPhase, time: this.timeLeft, completing: this.isCompletingPhase }); },
-        openPomodoroCompletionNotePopup: session => calls.notes.push(session)
+        openPomodoroCompletionNotePopup: session => calls.notes.push(session),
+        openPomodoroEndWindow: (...args) => calls.endPopups.push(args),
+        closePomodoroEndWindow() { this.closeRestPopup('scheduled'); },
+        getCssVariable: () => '#fff',
+        getPomodoroBrowserWindowFontConfig: () => ({ fontFamily: 'sans-serif', fontFaceCss: '' })
     });
     for (const method of ['cancelAllMobileNotifications', 'stopRandomRestTimer', 'startRandomRestTimer',
-        'closePomodoroEndWindow', 'openPomodoroEndWindow', 'updateMainSwitchButton', 'scheduleAllMobileNotifications',
+        'updateMainSwitchButton', 'scheduleAllMobileNotifications',
         'updateStatsDisplay', 'updateReminderPomodoroCount', 'triggerHabitAutoCheckInAfterPomodoro']) timer[method] = () => {};
     return { timer, calls, save, audio, init, start, intervals, timeouts,
         advance(seconds) { now += seconds * 1000; for (const tick of [...intervals.values()]) tick(); } };
@@ -132,6 +173,64 @@ test('第四个番茄结束立即进入长休息，音频初始化也不阻塞�
     await flush();
     assert.ok(f.calls.sounds.includes('longBreak'));
 });
+
+for (const isLongBreak of [false, true]) {
+    test(`${isLongBreak ? '长' : '短'}休息手动开始时仅响应对应的弹窗开关`, async () => {
+        const { timer, calls, timeouts } = fixture({ isWorkPhase: false, isLongBreak });
+        const duration = isLongBreak ? 900 : 300;
+        timer.settings[isLongBreak ? 'pomodoroShortBreakPopupWindow' : 'pomodoroLongBreakPopupWindow'] = true;
+        Object.assign(timer, { isRunning: false, startTime: 0, phaseStartTime: 0, timeLeft: duration });
+        await timer.startTimer();
+        assert.equal(calls.restPopups.length, 0);
+
+        timer.settings[isLongBreak ? 'pomodoroLongBreakPopupWindow' : 'pomodoroShortBreakPopupWindow'] = true;
+        await timer.startTimer();
+        assert.equal(calls.restPopups[0].countdown.textContent, isLongBreak ? '15:00' : '05:00');
+        for (const callback of timeouts.values()) callback();
+        assert.equal(calls.restPopups[0].closed, true);
+    });
+}
+
+test('自动切换时显示休息弹窗，结束提示音继续播放且弹窗不重叠', async () => {
+    const { timer, calls } = fixture({ autoMode: true, completedPomodoros: 3 });
+    timer.settings.pomodoroLongBreakPopupWindow = true;
+    await timer.completePhase();
+    assert.equal(calls.restPopups[0].options.title, '🧘 pomodoroLongBreak');
+    assert.equal(calls.endPopups.length, 0);
+    assert.ok(calls.sounds.includes('workEnd'));
+    await timer.completePhase();
+    assert.equal(calls.restPopups[0].closed, true);
+    assert.deepEqual(calls.endPopups, [[false]]);
+});
+
+for (const frontend of ['desktop', 'browser-mobile']) {
+    test(`随机微休息可隐藏关闭按钮并保留自动关闭（${frontend}）`, () => {
+        const { timer, calls, timeouts } = fixture({ frontend });
+        Object.assign(timer.settings, { randomRestPopupWindow: true, randomRestBreakDuration: 10 });
+        timer.openRandomRestWindow();
+        const desktop = frontend === 'desktop';
+        assert.equal(desktop ? calls.restPopups[0].options.frame : calls.restPopups[0].options.hideCloseIcon, desktop);
+        if (!desktop) assert.equal(calls.restPopups[0].closeIcon.classList.has('fn__none'), false);
+        timer.settings.randomRestShowCloseButton = false;
+        timer.openRandomRestWindow();
+        const popup = calls.restPopups[1];
+        assert.equal(calls.restPopups[0].closed, true);
+        assert.equal(desktop ? popup.options.frame : popup.options.hideCloseIcon, !desktop);
+        if (!desktop) assert.equal(popup.closeIcon.classList.has('fn__none'), true);
+        if (desktop) {
+            const { runInNewContext } = require('node:vm');
+            const script = popup.html.match(/<script>([\s\S]*?)<\/script>/)[1];
+            runInNewContext(script, {
+                Date: { now: () => Number(script.match(/closeAt = (\d+)/)[1]) },
+                document: { getElementById: () => ({}) }, setInterval: () => 1, clearInterval() {},
+                window: { close: () => { popup.destroy(); } }
+            });
+        } else {
+            for (const callback of timeouts.values()) callback();
+        }
+        assert.equal(popup.closed, true);
+    });
+}
 
 test('记录保存和音频失败不打断下一阶段，错误有日志', async () => {
     const f = fixture({ autoMode: true });

@@ -320,6 +320,8 @@ export const DEFAULT_SETTINGS = {
     pomodoroGlobalWindow: true, // 新增：桌面端启用全局独立番茄钟窗口
     pomodoroSystemNotification: true, // 新增：番茄结束后系统弹窗
     pomodoroEndPopupWindow: true, // 新增：番茄钟结束弹窗提醒，默认关闭
+    pomodoroShortBreakPopupWindow: false,
+    pomodoroLongBreakPopupWindow: false,
     pomodoroEndSoundLoop: false,
     pomodoroCompletionNotePopup: false, // 番茄钟完成后弹出备注记录窗口
     pomodoroDefaultWindowMode: 'full', // 独立窗口默认模式 'full' | 'mini' | 'docked'
@@ -344,6 +346,7 @@ export const DEFAULT_SETTINGS = {
     randomRestBreakDuration: 10,
     randomRestSystemNotification: true, // 新增：随机微休息系统通知
     randomRestPopupWindow: true, // 新增：随机微休息弹窗提醒，默认关闭
+    randomRestShowCloseButton: true,
     taskCompleteSoundEnabled: true, // 新增：任务完成音效默认开启
     taskCompleteVolume: 0.8, // 新增：任务完成音效默认音量
     // 每个声音设置项各自的音频文件列表 { settingKey: [{path: url, removed: false}, ...] }
@@ -1842,22 +1845,22 @@ export default class ReminderPlugin extends Plugin {
                     if (this.storageDisposed) return;
                     this.lastPomodoroSettings = pomodoroSettings;
                     const currentPomodoro = PomodoroManager.getInstance().getCurrentPomodoroTimer();
-                    if (currentPomodoro && typeof currentPomodoro.applyRandomRestSettings === 'function') {
+                    if (currentPomodoro && typeof currentPomodoro.applyRestSettings === 'function') {
                         if (typeof currentPomodoro.isWindowActive === 'function' && !currentPomodoro.isWindowActive()) {
                             PomodoroManager.getInstance().cleanupInactiveTimer();
                         } else {
                             try {
-                                currentPomodoro.applyRandomRestSettings(pomodoroSettings, { syncEnabled: true });
+                                currentPomodoro.applyRestSettings(pomodoroSettings, { syncEnabled: true });
                             } catch (e) {
                                 console.warn("Failed to sync random microbreak setting to standalone pomodoro window:", e);
                             }
                         }
                     }
                     for (const [, view] of this.tabViews) {
-                        if (view && typeof view.applyRandomRestSettings === 'function') {
+                        if (view && typeof view.applyRestSettings === 'function') {
                             try {
                                 if (typeof view.isWindowActive === 'function' && !view.isWindowActive()) continue;
-                                view.applyRandomRestSettings(pomodoroSettings, { syncEnabled: true });
+                                view.applyRestSettings(pomodoroSettings, { syncEnabled: true });
                             } catch (e) {
                                 console.warn("Failed to sync random microbreak setting to tab pomodoro:", e);
                             }
@@ -1913,10 +1916,11 @@ export default class ReminderPlugin extends Plugin {
                     const pomodoroSettings = await this.getPomodoroSettings();
                     const prev = this.lastPomodoroSettings || {};
                     const next = pomodoroSettings || {};
-                    const randomRestFields = [
+                    const restFields = [
                         'randomRestEnabled', 'randomRestMinInterval', 'randomRestMaxInterval', 'randomRestBreakDuration',
                         'randomRestSounds', 'randomRestEndSound', 'randomRestSystemNotification', 'randomRestPopupWindow',
-                        'randomRestVolume', 'randomRestEndVolume'
+                        'randomRestVolume', 'randomRestEndVolume', 'randomRestShowCloseButton',
+                        'pomodoroShortBreakPopupWindow', 'pomodoroLongBreakPopupWindow'
                     ];
                     const corePomodoroFields = [
                         'workDuration', 'breakDuration', 'longBreakDuration', 'longBreakInterval', 'autoMode',
@@ -1925,30 +1929,30 @@ export default class ReminderPlugin extends Plugin {
                         'pomodoroCompletionNotePopup', 'pomodoroEndSoundLoop'
                     ];
                     const randomRestEnabledChanged = String(prev.randomRestEnabled) !== String(next.randomRestEnabled);
-                    const randomRestChanged = randomRestFields.some(f => String(prev[f]) !== String(next[f]));
+                    const restChanged = restFields.some(f => String(prev[f]) !== String(next[f]));
                     const coreChanged = corePomodoroFields.some(f => String(prev[f]) !== String(next[f]));
                     this.lastPomodoroSettings = pomodoroSettings;
 
                     const currentPomodoro = PomodoroManager.getInstance().getCurrentPomodoroTimer();
 
-                    if (!randomRestChanged && !coreChanged) {
+                    if (!restChanged && !coreChanged) {
                         return;
                     }
 
-                    // 仅随机微休息设置变更时，轻量同步随机微休息配置，不中断、不重置正在计时的番茄钟
-                    if (randomRestChanged && !coreChanged) {
+                    // 仅同步休息设置，保留正在运行的计时和背景音。
+                    if (restChanged && !coreChanged) {
                         let updatedCount = 0;
-                        if (currentPomodoro && typeof currentPomodoro.applyRandomRestSettings === 'function') {
+                        if (currentPomodoro && typeof currentPomodoro.applyRestSettings === 'function') {
                             if (typeof currentPomodoro.isWindowActive === 'function' && !currentPomodoro.isWindowActive()) {
                                 PomodoroManager.getInstance().cleanupInactiveTimer();
                             } else {
                                 try {
-                                    currentPomodoro.applyRandomRestSettings(pomodoroSettings, {
+                                    currentPomodoro.applyRestSettings(pomodoroSettings, {
                                         syncEnabled: randomRestEnabledChanged
                                     });
                                     updatedCount++;
                                 } catch (e) {
-                                    console.warn("Failed to apply random microbreak settings to standalone pomodoro window:", e);
+                                    console.warn("Failed to apply rest settings to standalone pomodoro window:", e);
                                     if (e?.message?.includes('destroyed') || e?.message?.includes('Object has been destroyed')) {
                                         PomodoroManager.getInstance().cleanupInactiveTimer();
                                     }
@@ -1957,17 +1961,17 @@ export default class ReminderPlugin extends Plugin {
                         }
 
                         for (const [, view] of this.tabViews) {
-                            if (view && typeof view.applyRandomRestSettings === 'function') {
+                            if (view && typeof view.applyRestSettings === 'function') {
                                 try {
                                     if (typeof view.isWindowActive === 'function' && !view.isWindowActive()) {
                                         continue;
                                     }
-                                    view.applyRandomRestSettings(pomodoroSettings, {
+                                    view.applyRestSettings(pomodoroSettings, {
                                         syncEnabled: randomRestEnabledChanged
                                     });
                                     updatedCount++;
                                 } catch (e) {
-                                    console.warn("Failed to apply random microbreak settings to tab pomodoro:", e);
+                                    console.warn("Failed to apply rest settings to tab pomodoro:", e);
                                 }
                             }
                         }
@@ -2479,7 +2483,10 @@ export default class ReminderPlugin extends Plugin {
             randomRestSystemNotification: settings.randomRestSystemNotification, // 新增
             dailyFocusGoal: settings.dailyFocusGoal,
             randomRestPopupWindow: settings.randomRestPopupWindow,
+            randomRestShowCloseButton: settings.randomRestShowCloseButton !== false,
             pomodoroEndPopupWindow: settings.pomodoroEndPopupWindow,
+            pomodoroShortBreakPopupWindow: settings.pomodoroShortBreakPopupWindow === true,
+            pomodoroLongBreakPopupWindow: settings.pomodoroLongBreakPopupWindow === true,
             pomodoroEndSoundLoop: settings.pomodoroEndSoundLoop === true,
             pomodoroCompletionNotePopup: settings.pomodoroCompletionNotePopup === true,
             pomodoroDefaultWindowMode: settings.pomodoroDefaultWindowMode || 'full',

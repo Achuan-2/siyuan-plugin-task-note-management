@@ -14,6 +14,12 @@ import {
 const BLOCK_POMODORO_COUNT_ATTR = "custom-task-pomodoro-count";
 const BLOCK_POMODORO_MINUTES_ATTR = "custom-task-pomodoro-minutes";
 
+interface RestPopupOptions {
+    kind: 'random' | 'scheduled';
+    endsAt: number;
+    showCloseButton: boolean;
+}
+
 
 export class PomodoroTimer {
     // 静态变量：跟踪全局的BrowserWindow实例
@@ -133,7 +139,7 @@ export class PomodoroTimer {
     private randomRestCount: number = 0; // 随机微休息完成计数
     private randomRestCheckTimer: number = null; // 定期检查定时器
     private randomRestNextTriggerTime: number = 0; // 下次触发时间
-    private randomRestWindow: any = null; // 新增：随机微休息弹窗
+    private restPopup: { kind: RestPopupOptions['kind']; close: () => void } | null = null;
     private pomodoroEndWindow: any = null; // 新增：番茄钟结束弹窗
     private pomodoroEndWindowAudio: HTMLAudioElement | null = null;
     private nativeEndPopupDismissed = false;
@@ -476,6 +482,7 @@ export class PomodoroTimer {
     }
 
     private resetPhaseTracking() {
+        this.closeRestPopup('scheduled');
         this.phaseStartTime = 0;
         this.activeWorkSessionId = null;
         this.activeWorkSessionStartTime = 0;
@@ -1347,9 +1354,9 @@ export class PomodoroTimer {
     }
 
     /**
-     * 应用来自插件设置的随机微休息配置，不中断、不重置当前正在计时的番茄钟与背景音
+     * 同步休息设置，保留正在运行的计时和背景音。
      */
-    public applyRandomRestSettings(settings: any, options?: { syncEnabled?: boolean }) {
+    public applyRestSettings(settings: any, options?: { syncEnabled?: boolean }) {
         if (!settings) return;
 
         const prevEnabled = this.randomRestEnabled;
@@ -1371,11 +1378,16 @@ export class PomodoroTimer {
             randomRestBreakDuration: settings.randomRestBreakDuration,
             randomRestSystemNotification: settings.randomRestSystemNotification,
             randomRestPopupWindow: settings.randomRestPopupWindow,
+            randomRestShowCloseButton: settings.randomRestShowCloseButton,
+            pomodoroShortBreakPopupWindow: settings.pomodoroShortBreakPopupWindow,
+            pomodoroLongBreakPopupWindow: settings.pomodoroLongBreakPopupWindow,
             randomRestSounds: nextSounds,
             randomRestEndSound: nextEndSound,
             randomRestVolume: settings.randomRestVolume,
             randomRestEndVolume: settings.randomRestEndVolume,
         };
+
+        if (!this.isBreakPopupEnabled(this.isLongBreak)) this.closeRestPopup('scheduled');
 
         this.randomRestEnabled = nextEnabled;
         this.randomRestSystemNotificationEnabled = settings.randomRestSystemNotification !== false;
@@ -1429,13 +1441,18 @@ export class PomodoroTimer {
 
 
     private closeRandomRestWindow() {
-        if (this.randomRestWindow) {
-            try {
-                this.randomRestWindow.destroy();
-            } catch (e) {
-                // ignore
-            }
-            this.randomRestWindow = null;
+        this.closeRestPopup('random');
+    }
+
+    private closeRestPopup(kind?: RestPopupOptions['kind']) {
+        const popup = this.restPopup;
+        if (!popup || (kind && popup.kind !== kind)) return;
+
+        this.restPopup = null;
+        try {
+            popup.close();
+        } catch (error) {
+            console.warn('[PomodoroTimer] Failed to close rest popup:', error);
         }
     }
 
@@ -1456,7 +1473,7 @@ export class PomodoroTimer {
 
         // 非电脑客户端使用思源内部 Dialog
         if (this.plugin?.isInMobileApp || isBrowser || !hasElectron) {
-            this.openSiyuanDialog(title, message, icon, 0, true);
+            this.openSiyuanDialog(title, message, icon, { isPomodoroEnd: true });
             return;
         }
 
@@ -1464,6 +1481,7 @@ export class PomodoroTimer {
     }
 
     private closePomodoroEndWindow() {
+        this.closeRestPopup('scheduled');
         if (this.pomodoroEndWindow) {
             const endWindow = this.pomodoroEndWindow;
             this.pomodoroEndWindow = null;
@@ -1754,31 +1772,49 @@ export class PomodoroTimer {
     private openRandomRestWindow() {
         if (!this.settings.randomRestPopupWindow) return;
 
+        const duration = Number(this.settings.randomRestBreakDuration) || 0;
+        const title = i18n('randomRestTitle') || '随机微休息';
+        const message = i18n('randomRest', { duration: String(duration) }) || 'Time for a quick break!';
+        this.openRestPopup(title, message, '🎲', {
+            kind: 'random',
+            endsAt: Date.now() + duration * 1000,
+            showCloseButton: this.settings.randomRestShowCloseButton !== false,
+        });
+    }
+
+    private isBreakPopupEnabled(isLongBreak: boolean) {
+        return (isLongBreak ? this.settings.pomodoroLongBreakPopupWindow : this.settings.pomodoroShortBreakPopupWindow) === true;
+    }
+
+    private openBreakPopup() {
+        if (!this.isBreakPopupEnabled(this.isLongBreak)) return;
+
+        const remaining = this.isCountUp ? this.breakTimeLeft : this.timeLeft;
+        if (remaining <= 0) return;
+
+        const title = this.isLongBreak ? i18n('pomodoroLongBreak') : i18n('pomodoroBreak');
+        this.openRestPopup(title, '', this.isLongBreak ? '🧘' : '🍵', {
+            kind: 'scheduled',
+            endsAt: Date.now() + remaining * 1000,
+            showCloseButton: true,
+        });
+    }
+
+    private openRestPopup(title: string, message: string, icon: string, popup: RestPopupOptions) {
+        this.closeRestPopup();
         const frontend = getFrontend();
-        const isBrowser = frontend.startsWith('browser');
         const hasElectron = typeof (window as any).require === 'function';
 
-        const title = i18n('randomRestTitle') || '随机微休息';
-        const message = i18n('randomRest', { duration: this.settings.randomRestBreakDuration }) || 'Time for a quick break!';
-        const autoCloseDelay = Number(this.settings.randomRestBreakDuration) || 0;
-
-        // 非电脑客户端使用思源内部 Dialog
-        if (this.plugin?.isInMobileApp || isBrowser || !hasElectron) {
-            this.openSiyuanDialog(title, message, '🎲', autoCloseDelay);
+        if (this.plugin?.isInMobileApp || frontend.startsWith('browser') || !hasElectron) {
+            this.openSiyuanDialog(title, message, icon, { popup });
             return;
         }
 
-        this.openRandomRestWindowImpl(title, message, '🎲', autoCloseDelay);
+        this.openRestBrowserWindow(title, message, icon, popup);
     }
 
-    /**
-     * 使用思源内部 Dialog 显示弹窗（用于非电脑客户端）
-     * @param title 标题
-     * @param message 消息内容
-     * @param icon 图标
-     * @param autoCloseDelay 自动关闭延迟（秒），0表示不自动关闭
-     */
-    private openSiyuanDialog(title: string, message: string, icon: string, autoCloseDelay: number = 0, isPomodoroEnd: boolean = false) {
+    private openSiyuanDialog(title: string, message: string, icon: string, options: { isPomodoroEnd?: boolean; popup?: RestPopupOptions }) {
+        const { isPomodoroEnd, popup } = options;
         try {
             if (isPomodoroEnd) {
                 // 如果是番茄钟结束弹窗，先关闭旧的
@@ -1790,12 +1826,19 @@ export class PomodoroTimer {
                 }
             }
 
+            let closeTimer: ReturnType<typeof setTimeout>;
+            let countdownTimer: ReturnType<typeof setInterval>;
+            const restPopup = popup && { kind: popup.kind, close: () => dialog.destroy() };
             const dialog = new Dialog({
                 title: renderPomodoroIcons(`${icon} ${title}`),
-                content: `<div style="padding: 20px; text-align: center; font-size: 16px;">${message}</div>`,
+                content: `<div style="padding: 20px; text-align: center; font-size: 16px;">${message}${popup?.kind === 'scheduled' ? '<span data-rest-countdown style="font-family: monospace; font-size: 32px;"></span>' : ''}</div>`,
                 width: "360px",
                 height: "auto",
+                hideCloseIcon: popup?.showCloseButton === false,
                 destroyCallback: () => {
+                    clearTimeout(closeTimer);
+                    clearInterval(countdownTimer);
+                    if (restPopup && this.restPopup === restPopup) this.restPopup = null;
                     if (isPomodoroEnd && this.pomodoroEndDialog === dialog) {
                         this.pomodoroEndDialog = null;
                         this.stopAllAudio();
@@ -1807,20 +1850,27 @@ export class PomodoroTimer {
                 this.pomodoroEndDialog = dialog;
             }
 
-            // 如果设置了自动关闭，延迟关闭弹窗
-            if (autoCloseDelay > 0) {
-                setTimeout(() => {
-                    try {
-                        dialog.destroy();
-                    } catch (e) {
-                        // ignore
-                    }
-                }, autoCloseDelay * 1000);
+            if (popup && restPopup) {
+                this.restPopup = restPopup;
+                dialog.element.querySelector('.b3-dialog__close')?.classList.toggle('fn__none', !popup.showCloseButton);
+                closeTimer = setTimeout(() => {
+                    if (this.restPopup === restPopup) this.closeRestPopup();
+                }, Math.max(0, popup.endsAt - Date.now()));
+                const countdown = dialog.element.querySelector('[data-rest-countdown]');
+                if (countdown) {
+                    const updateCountdown = () => {
+                        const seconds = Math.max(0, Math.ceil((popup.endsAt - Date.now()) / 1000));
+                        countdown.textContent = this.formatTime(seconds).trimEnd();
+                    };
+                    updateCountdown();
+                    countdownTimer = setInterval(updateCountdown, 200);
+                }
             }
         } catch (e) {
             console.error('[PomodoroTimer] Failed to open siyuan dialog:', e);
             // 降级使用 showMessage
-            showMessage(`${icon} ${title}: ${message}`, autoCloseDelay > 0 ? autoCloseDelay * 1000 : 3000);
+            const delay = popup ? Math.max(0, popup.endsAt - Date.now()) : 3000;
+            showMessage(`${icon} ${title}${message ? `: ${message}` : ''}`, delay);
         }
     }
 
@@ -2041,7 +2091,7 @@ export class PomodoroTimer {
                 electron = (window as any).require('electron');
             } catch (e) {
                 console.error("[PomodoroTimer] Failed to require electron", e);
-                this.openSiyuanDialog(title, message, icon, 0, true);
+                this.openSiyuanDialog(title, message, icon, { isPomodoroEnd: true });
                 return;
             }
 
@@ -2054,21 +2104,21 @@ export class PomodoroTimer {
 
             if (!remote) {
                 console.error("[PomodoroTimer] Failed to get electron remote");
-                this.openSiyuanDialog(title, message, icon, 0, true);
+                this.openSiyuanDialog(title, message, icon, { isPomodoroEnd: true });
                 return;
             }
 
             const BrowserWindowConstructor = remote.BrowserWindow;
             if (!BrowserWindowConstructor) {
                 console.error("[PomodoroTimer] Failed to get BrowserWindow constructor");
-                this.openSiyuanDialog(title, message, icon, 0, true);
+                this.openSiyuanDialog(title, message, icon, { isPomodoroEnd: true });
                 return;
             }
 
             const screen = remote.screen || electron.screen;
             if (!screen) {
                 console.error("[PomodoroTimer] Failed to get screen object");
-                this.openSiyuanDialog(title, message, icon, 0, true);
+                this.openSiyuanDialog(title, message, icon, { isPomodoroEnd: true });
                 return;
             }
 
@@ -2261,7 +2311,7 @@ export class PomodoroTimer {
 
         } catch (e) {
             console.error("[PomodoroTimer] Failed to open pomodoro end window", e);
-            this.openSiyuanDialog(title, message, icon, 0, true);
+            this.openSiyuanDialog(title, message, icon, { isPomodoroEnd: true });
         }
     }
 
@@ -2284,61 +2334,17 @@ export class PomodoroTimer {
         })();`;
     }
 
-    private openRandomRestWindowImpl(title: string, message: string, icon: string, autoCloseDelay?: number) {
+    private openRestBrowserWindow(title: string, message: string, icon: string, popup: RestPopupOptions) {
         try {
-            // 只关闭之前的随机微休息弹窗，不关闭番茄钟弹窗
-            this.closeRandomRestWindow();
-
-            let electron: any;
-            try {
-                electron = (window as any).require('electron');
-            } catch (e) {
-                console.error("[PomodoroTimer] Failed to require electron", e);
-                this.openSiyuanDialog(title, message, icon, autoCloseDelay || 0);
-                return;
-            }
-
-            // 尝试多种方式获取 remote 和 BrowserWindow
-            let remote = electron.remote;
-            if (!remote) {
-                try {
-                    remote = (window as any).require('@electron/remote');
-                } catch (e) {
-                    // ignore
-                }
-            }
-
-            if (!remote) {
-                console.error("[PomodoroTimer] Failed to get electron remote");
-                this.openSiyuanDialog(title, message, icon, autoCloseDelay || 0);
-                return;
-            }
-
-            const BrowserWindowConstructor = remote.BrowserWindow;
-            if (!BrowserWindowConstructor) {
-                console.error("[PomodoroTimer] Failed to get BrowserWindow constructor");
-                this.openSiyuanDialog(title, message, icon, autoCloseDelay || 0);
-                return;
-            }
-
-            // 获取屏幕尺寸
+            const electron = (window as any).require('electron');
+            const remote = electron.remote || (window as any).require('@electron/remote');
             const screen = remote.screen || electron.screen;
-            if (!screen) {
-                console.error("[PomodoroTimer] Failed to get screen object");
-                this.openSiyuanDialog(title, message, icon, autoCloseDelay || 0);
-                return;
-            }
+            const { width, height } = screen.getPrimaryDisplay().workAreaSize;
 
-            const primaryDisplay = screen.getPrimaryDisplay();
-            const { width: screenWidth, height: screenHeight } = primaryDisplay.workAreaSize;
-
-            const winWidth = screenWidth;
-            const winHeight = screenHeight;
-
-            this.randomRestWindow = new BrowserWindowConstructor({
-                width: winWidth,
-                height: winHeight,
-                frame: true,
+            const restWindow = new remote.BrowserWindow({
+                width,
+                height,
+                frame: popup.showCloseButton,
                 alwaysOnTop: false,
                 center: true,
                 resizable: true,
@@ -2360,7 +2366,13 @@ export class PomodoroTimer {
                 backgroundColor: this.getCssVariable('--b3-theme-background')
             });
 
-            const restWindow = this.randomRestWindow;
+            const restPopup = {
+                kind: popup.kind,
+                close: () => {
+                    if (!restWindow.isDestroyed()) restWindow.destroy();
+                },
+            };
+            this.restPopup = restPopup;
             // 移除默认菜单
             restWindow.setMenu(null);
 
@@ -2443,42 +2455,25 @@ export class PomodoroTimer {
                     <div class="container">
                         <div class="icon">${renderPomodoroIcons(icon)}</div>
                         <div class="title">${title}</div>
-                        <div class="message">${message}</div>
+                        ${message ? `<div class="message">${message}</div>` : ''}
                         <div id="countdown" class="countdown"></div>
                     </div>
                     <script>
-                        const delay = ${autoCloseDelay || 0};
-                        const closeWindow = () => {
-                            try {
+                        const closeAt = ${popup.endsAt};
+                        const formatAsMinutes = ${popup.kind === 'scheduled'};
+                        const el = document.getElementById('countdown');
+                        const updateCountdown = () => {
+                            const seconds = Math.max(0, Math.ceil((closeAt - Date.now()) / 1000));
+                            el.textContent = formatAsMinutes
+                                ? String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0')
+                                : String(seconds);
+                            if (seconds === 0) {
+                                clearInterval(interval);
                                 window.close();
-                            } catch (e) {
-                                // ignore
                             }
                         };
-                        if (delay > 0) {
-                            const closeAt = Date.now() + (delay * 1000);
-                            const el = document.getElementById('countdown');
-                            const updateCountdown = () => {
-                                if (!el) return;
-                                const remainingSeconds = Math.max(0, Math.ceil((closeAt - Date.now()) / 1000));
-                                el.textContent = String(remainingSeconds);
-                            };
-
-                            updateCountdown();
-                            const interval = setInterval(() => {
-                                updateCountdown();
-                                if (Date.now() >= closeAt) {
-                                    clearInterval(interval);
-                                    closeWindow();
-                                }
-                            }, 200);
-
-                            // 再加一层本窗口内兜底，确保最终会关闭
-                            setTimeout(() => {
-                                clearInterval(interval);
-                                closeWindow();
-                            }, delay * 1000 + 1200);
-                        }
+                        const interval = setInterval(updateCountdown, 200);
+                        updateCountdown();
                     </script>
                 </body>
                 </html>
@@ -2490,7 +2485,7 @@ export class PomodoroTimer {
                     clearTimeout(showTimer);
                     showTimer = null;
                 }
-                if (this.randomRestWindow === restWindow && !restWindow.isDestroyed()) {
+                if (this.restPopup === restPopup && !restWindow.isDestroyed()) {
                     try {
                         if (!restWindow.isVisible()) {
                             restWindow.show();
@@ -2498,7 +2493,7 @@ export class PomodoroTimer {
                             restWindow.setAlwaysOnTop(true, "screen-saver");
                         }
                     } catch (e) {
-                        console.warn("[PomodoroTimer] Failed to explicitly show microbreak popup:", e);
+                        console.warn("[PomodoroTimer] Failed to show rest popup:", e);
                     }
                 }
             };
@@ -2506,9 +2501,10 @@ export class PomodoroTimer {
             // 监听 ready-to-show 事件后再显示窗口，防止闪烁
             restWindow.once('ready-to-show', () => {
                 forceShow();
-                if (this.randomRestWindow === restWindow && !restWindow.isDestroyed()) {
+                if (this.restPopup === restPopup && !restWindow.isDestroyed()) {
                     // 延迟将番茄钟BrowserWindow也置顶，确保在弹窗之上
                     setTimeout(() => {
+                        if (this.restPopup !== restPopup) return;
                         if (PomodoroTimer.browserWindowInstance && !PomodoroTimer.browserWindowInstance.isDestroyed()) {
                             try {
                                 PomodoroTimer.browserWindowInstance.setAlwaysOnTop(true, "screen-saver", 1);
@@ -2532,26 +2528,28 @@ export class PomodoroTimer {
                     clearTimeout(showTimer);
                     showTimer = null;
                 }
-                // 微休息弹窗不持有音频，关闭时应保留工作背景音和微休息结束提示音。
-                if (this.randomRestWindow === restWindow) {
-                    this.randomRestWindow = null;
-                }
+                if (this.restPopup === restPopup) this.restPopup = null;
             };
 
             restWindow.on('close', handleWindowClose);
             restWindow.on('closed', handleWindowClose);
+            restWindow.on('destroyed', handleWindowClose);
 
             // 防止窗口被意外导航
             restWindow.webContents.on('will-navigate', (e: any) => {
                 e.preventDefault();
             });
 
-            restWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(htmlContent));
-
-
-        } catch (e) {
-            console.error("[PomodoroTimer] Failed to open random notification window", e);
-            this.openSiyuanDialog(title, message, icon, autoCloseDelay || 0);
+            void restWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(htmlContent)).catch((error: unknown) => {
+                if (this.restPopup !== restPopup) return;
+                console.warn('[PomodoroTimer] Failed to load rest popup:', error);
+                this.closeRestPopup();
+                this.openSiyuanDialog(title, message, icon, { popup });
+            });
+        } catch (error) {
+            console.warn('[PomodoroTimer] Failed to open rest popup:', error);
+            this.closeRestPopup();
+            this.openSiyuanDialog(title, message, icon, { popup });
         }
     }
 
@@ -6130,6 +6128,8 @@ export class PomodoroTimer {
         // 启动随机微休息定时器（仅在工作时间）
         if (this.isWorkPhase) {
             this.startRandomRestTimer();
+        } else {
+            this.openBreakPopup();
         }
 
         if (this.timer) {
@@ -6239,6 +6239,7 @@ export class PomodoroTimer {
 
     private async pauseTimer() {
         this.isPaused = true;
+        this.closeRestPopup('scheduled');
 
         if (this.timer) {
             clearInterval(this.timer);
@@ -6988,8 +6989,15 @@ export class PomodoroTimer {
             if (this.isWorkPhase) {
                 // 工作阶段结束，停止随机微休息
 
-                // 打开番茄钟结束弹窗（如果启用），休息结束后才关闭
-                this.openPomodoroEndWindow();
+                const nextPomodoroCount = this.completedPomodoros + 1;
+                const shouldTakeLongBreak = nextPomodoroCount % this.longBreakInterval === 0;
+                // 自动休息已有倒计时弹窗时，避免叠加工作结束弹窗。
+                if (this.autoMode && this.isBreakPopupEnabled(shouldTakeLongBreak)) {
+                    this.closePomodoroEndWindow();
+                    this.nativeEndPopupDismissed = false;
+                } else {
+                    this.openPomodoroEndWindow();
+                }
 
                 // 显示系统弹窗通知
                 if (this.systemNotificationEnabled) {
@@ -7015,10 +7023,6 @@ export class PomodoroTimer {
                 this.completedPomodoros++;
                 void this.updateReminderPomodoroCount(actualDuration);
                 this.triggerHabitAutoCheckInAfterPomodoro();
-
-                // 判断是否应该进入长休息
-                const shouldTakeLongBreak = this.completedPomodoros > 0 &&
-                    this.completedPomodoros % this.longBreakInterval === 0;
 
                 // 检查是否启用自动模式
                 if (this.autoMode) {
@@ -7243,6 +7247,7 @@ export class PomodoroTimer {
 
         this.updateDisplay();
         this.updateStatsDisplay();
+        this.openBreakPopup();
         void this.playPhaseBackgroundAudio();
     }
 
@@ -7942,6 +7947,7 @@ export class PomodoroTimer {
     close() {
         this.isWindowClosed = true; // 标记窗口已关闭
         this.hideSwitchMenu(true);
+        this.closeRestPopup();
 
         if (this.timer) {
             clearInterval(this.timer);
@@ -8038,6 +8044,7 @@ export class PomodoroTimer {
             }
 
             this.stopRandomRestTimer();
+            this.closeRestPopup('scheduled');
             this.detachAudioUnlockListeners();
 
             if (this.domResizeListener) {
@@ -9557,6 +9564,7 @@ document.body.classList.remove('docked-mode');
                 this.isWindowClosed = true;
                 this.stopAllAudio();
                 this.stopRandomRestTimer();
+                this.closeRestPopup('scheduled');
 
                 if (PomodoroTimer.browserWindowTimer === this) {
                     PomodoroTimer.browserWindowTimer = null;
@@ -9596,6 +9604,7 @@ document.body.classList.remove('docked-mode');
                 this.isWindowClosed = true;
                 this.stopAllAudio();
                 this.stopRandomRestTimer();
+                this.closeRestPopup('scheduled');
 
                 if (PomodoroTimer.browserWindowTimer === this) {
                     PomodoroTimer.browserWindowTimer = null;
@@ -10070,6 +10079,7 @@ document.body.classList.remove('docked-mode');
                 this.isWindowClosed = true;
                 this.stopAllAudio();
                 this.stopRandomRestTimer();
+                this.closeRestPopup('scheduled');
                 if (this.timer) {
                     clearInterval(this.timer);
                     this.timer = null;
