@@ -1,7 +1,7 @@
 import { Dialog, showMessage } from "siyuan";
 import { i18n } from "../../pluginInstance";
 import { generateRandomColor } from "../../utils/uiUtils";
-import { applyProjectTagColor, getProjectTagColorStyle } from "../../utils/projectTagColor";
+import { applyProjectTagColor } from "../../utils/projectTagColor";
 import { saveReminders } from "../../utils/icsSubscription";
 
 export async function showManageTagsDialog(view: any, projectId: string = view.projectId) {
@@ -130,7 +130,7 @@ export async function showManageTagsDialog(view: any, projectId: string = view.p
 
                 const index = projectTags.findIndex(t => t.id === existingTag.id);
                 if (index !== -1) {
-                    projectTags[index] = updatedTag;
+                    projectTags[index] = { ...projectTags[index], ...updatedTag };
                     await projectManager.setProjectTags(projectId, projectTags);
                     await loadAndDisplayTags();
                     showMessage(i18n('tagUpdated'));
@@ -154,14 +154,14 @@ export async function showManageTagsDialog(view: any, projectId: string = view.p
                 <div class="b3-dialog__content">
                     <div class="b3-form__group">
                         <label class="b3-form__label">${i18n('tagName')}</label>
-                        <input type="text" id="tagNameInput" class="b3-text-field" placeholder="${i18n('pleaseEnterTagName')}" value="${defaultName}" style="width: 100%;">
+                        <input type="text" id="tagNameInput" class="b3-text-field" placeholder="${i18n('pleaseEnterTagName')}" style="width: 100%;">
                     </div>
                     <div class="b3-form__group" style="margin-top: 12px;">
                         <label class="b3-form__label">${i18n('tagColor')}</label>
                         <div style="display: flex; gap: 8px; align-items: center;">
-                            <input type="color" id="tagColorInput" value="${defaultColor}" style="width: 60px; height: 32px; border: 1px solid var(--b3-border-color); border-radius: 4px; cursor: pointer;">
-                            <input type="text" id="tagColorText" class="b3-text-field" value="${defaultColor}" style="flex: 1;" readonly>
-                            <div id="tagColorPreview" class="tn-project-tag" style="${getProjectTagColorStyle(defaultColor)} min-width: 80px; justify-content: center;">${i18n('preview')}</div>
+                            <input type="color" id="tagColorInput" style="width: 60px; height: 32px; border: 1px solid var(--b3-border-color); border-radius: 4px; cursor: pointer;">
+                            <input type="text" id="tagColorText" class="b3-text-field" style="flex: 1;" readonly>
+                            <div id="tagColorPreview" class="tn-project-tag" style="min-width: 80px; justify-content: center;">${i18n('preview')}</div>
                         </div>
                     </div>
                 </div>
@@ -179,6 +179,10 @@ export async function showManageTagsDialog(view: any, projectId: string = view.p
         const colorPreview = tagDialog.element.querySelector('#tagColorPreview') as HTMLElement;
         const cancelBtn = tagDialog.element.querySelector('#tagDialogCancel') as HTMLButtonElement;
         const saveBtn = tagDialog.element.querySelector('#tagDialogSave') as HTMLButtonElement;
+        nameInput.value = defaultName;
+        colorInput.value = defaultColor;
+        colorText.value = defaultColor;
+        applyProjectTagColor(colorPreview, defaultColor);
 
         colorInput.addEventListener('input', () => {
             const color = colorInput.value;
@@ -251,14 +255,7 @@ export async function showManageTagsDialog(view: any, projectId: string = view.p
                         </div>
                         <div class="b3-form__group" style="margin-top: 12px;">
                             <label class="b3-form__label">${i18n('selectTagsToSync')}</label>
-                            <div id="syncTagsList" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; max-height: 300px; overflow-y: auto;">
-                                ${currentTags.map(tag => `
-                                    <label class="tn-project-tag" style="${getProjectTagColorStyle(tag.color)} cursor: pointer;">
-                                        <input type="checkbox" value="${tag.name}" data-color="${tag.color}" checked style="cursor: pointer;">
-                                        <span>#${tag.name}</span>
-                                    </label>
-                                `).join('')}
-                            </div>
+                            <div id="syncTagsList" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; max-height: 300px; overflow-y: auto;"></div>
                         </div>
                     </div>
                     <div class="b3-dialog__action">
@@ -272,6 +269,23 @@ export async function showManageTagsDialog(view: any, projectId: string = view.p
             const targetSelect = syncDialog.element.querySelector('#targetProjectSelect') as HTMLSelectElement;
             const cancelSyncBtn = syncDialog.element.querySelector('#syncDialogCancel') as HTMLButtonElement;
             const confirmSyncBtn = syncDialog.element.querySelector('#syncDialogConfirm') as HTMLButtonElement;
+            const tagsList = syncDialog.element.querySelector('#syncTagsList');
+            for (const tag of currentTags) {
+                const label = document.createElement('label');
+                label.className = 'tn-project-tag';
+                label.style.cursor = 'pointer';
+                applyProjectTagColor(label, tag.color);
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox';
+                checkbox.value = tag.name;
+                checkbox.dataset.color = tag.color;
+                checkbox.checked = true;
+                checkbox.style.cursor = 'pointer';
+                const name = document.createElement('span');
+                name.textContent = `#${tag.name}`;
+                label.append(checkbox, name);
+                tagsList?.append(label);
+            }
 
             cancelSyncBtn.addEventListener('click', () => syncDialog.destroy());
 

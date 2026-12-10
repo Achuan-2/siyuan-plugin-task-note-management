@@ -19,6 +19,7 @@ import { setTaskMetadataText, renderTaskMetadataIcon, renderTaskMetadataText, ty
 import { collectTaskDeletionIds, deleteTaskTree } from "../../utils/taskTreeDeletion";
 import {
     DidaLocalMoveError,
+    DidaTagSyncError,
     getAllReminders,
     getEditableSubscriptionByProjectId,
     isSubscriptionDeletable,
@@ -26,6 +27,7 @@ import {
     loadSubscriptionTasks,
     saveReminders,
 } from "../../utils/icsSubscription";
+import { mergeDidaTaskTagIds } from "../../utils/didaTaskTags";
 import { showDeleteRepeatTaskDialog } from "../../utils/repeatTaskDeletion";
 import { LiteProtyleEditor } from "../editor/LiteProtyleEditor";
 import { addAssetCleanupIgnore, reconcileRemovedTaskAssets } from "../../utils/assetCleanupIgnore";
@@ -7332,7 +7334,10 @@ export class QuickReminderDialog {
                     reminder.linkedHabitAutoCheckInEmoji = linkedHabitAutoCheckInEmoji;
                     reminder.customGroupId = customGroupId;
                     reminder.milestoneId = milestoneId;
-                    reminder.tagIds = tagIds.length > 0 ? tagIds : undefined;
+                    const selectedTagIds = isDidaTaskEdit && latestReminder?.projectId === projectId
+                        ? mergeDidaTaskTagIds(this.reminder.tagIds || [], tagIds, latestReminder.tagIds || [])
+                        : tagIds;
+                    reminder.tagIds = selectedTagIds.length > 0 ? selectedTagIds : undefined;
                     // 不再使用旧的 `customReminderTime` 存储；所有自定义提醒统一保存到 `reminderTimes`
                     reminder.reminderTimes = this.customTimes.length > 0 ? [...this.customTimes] : undefined;
                     // 在保存时，合并/保留可能存在的实例元数据（例如 ghost 子任务使用的 instances 等），
@@ -7685,7 +7690,7 @@ export class QuickReminderDialog {
             // 保存失败时保留表单，用户可以重试。
             if (error instanceof TaskSyncBusy) {
                 showMessage(i18n('taskSaveSyncBusy'), 4000, 'error');
-            } else if (error instanceof DidaLocalMoveError) {
+            } else if (error instanceof DidaLocalMoveError || error instanceof DidaTagSyncError) {
                 showMessage(error.message, 4000, 'error');
             } else if (!(error instanceof ReminderSaveConflict)) {
                 showMessage(this.mode === 'edit' ? i18n("updateReminderFailed") : i18n("saveReminderFailed"));

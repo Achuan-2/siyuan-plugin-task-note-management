@@ -7,6 +7,7 @@ import { getTaskNotePreviewText, loadTaskNote } from './taskNoteStorage';
 import { getTaskBoundBlockId, parseSiyuanTaskTitle } from './taskTitleLinks';
 import type { RepeatConfig } from '../components/dialog/RepeatSettingsDialog';
 import type { ReminderTimeConfig } from '../components/dataManager/repeatUtils';
+import { didaTagKey, mergeDidaProjectTags, normalizeDidaTagNames, sameDidaTagNames, type DidaProjectTag, type DidaTag } from './didaTaskTags';
 
 const DIDA_API_BASE_URL = 'https://api.dida365.com/open/v1';
 const DIDA_REQUEST_TIMEOUT_MS = 30000;
@@ -433,7 +434,7 @@ function convertDidaTaskToEvent(
         didaEtag: task.etag,
         didaKind: task.kind,
         didaItems: Array.isArray(task.items) ? task.items : undefined,
-        didaTags: Array.isArray(task.tags) ? task.tags : undefined,
+        didaTags: normalizeDidaTagNames(task.tags),
         didaNoteFields: content.text !== (description || '') || desc.blockId
             ? { content: task.content || '', desc: task.desc || '' }
             : undefined,
@@ -478,13 +479,13 @@ export async function syncDidaProjectGroups(
     plugin: any,
     projectId: string,
     selectedProjects: DidaSelectedProject[],
-    options: { preferCustomMode?: boolean } = {}
-): Promise<void> {
-    if (!plugin || !projectId) return;
+    options: { preferCustomMode?: boolean; tags?: DidaTag[] } = {}
+): Promise<DidaProjectTag[]> {
+    if (!plugin || !projectId) return [];
 
     const projectData = await plugin.loadProjectData();
     const project = projectData?.[projectId];
-    if (!project) return;
+    if (!project) return [];
 
     const existingGroups: any[] = Array.isArray(project.customGroups) ? project.customGroups : [];
     const existingGroupById = new Map<string, any>();
@@ -525,16 +526,18 @@ export async function syncDidaProjectGroups(
     ];
 
     const groupsChanged = JSON.stringify(existingGroups) !== JSON.stringify(nextGroups);
+    const existingTags = Array.isArray(project.tags) ? project.tags : [];
+    const projectTags = options.tags?.length ? mergeDidaProjectTags(existingTags, options.tags) : existingTags;
+    const tagsChanged = JSON.stringify(existingTags) !== JSON.stringify(projectTags);
     const shouldSwitchMode =
         options.preferCustomMode === true &&
         syncedDidaGroups.length > 0 &&
         (!project.kanbanMode || project.kanbanMode === 'status');
 
-    if (!groupsChanged && !shouldSwitchMode) {
-        return;
-    }
+    if (!groupsChanged && !shouldSwitchMode && !tagsChanged) return projectTags;
 
     project.customGroups = nextGroups;
+    if (tagsChanged) project.tags = projectTags;
     if (shouldSwitchMode) {
         project.kanbanMode = 'custom';
     }
@@ -545,6 +548,7 @@ export async function syncDidaProjectGroups(
     window.dispatchEvent(new CustomEvent('projectUpdated', {
         detail: { projectId, project },
     }));
+    return projectTags;
 }
 
 export async function fetchDidaTasks(
@@ -553,6 +557,7 @@ export async function fetchDidaTasks(
     events: DidaRemoteTaskEvent[];
     updatedSelectedProjects: DidaSelectedProject[];
     inboxRealProjectId?: string;
+    tags: DidaTag[];
 }> {
     const token = (subscription.didaToken || '').trim();
     if (!token) {
@@ -565,6 +570,8 @@ export async function fetchDidaTasks(
     if (selected.length === 0) {
         throw new Error(i18n('didaSelectListsRequired') || 'Please select at least one Dida365 list');
     }
+
+    const tagCatalog = didaRequest<DidaTag[]>(token, '/tag').catch(() => undefined);
 
     // Refresh project metadata (names & colors) when possible.
     let remoteProjectMap = new Map<string, DidaProjectItem>();
@@ -661,10 +668,22 @@ export async function fetchDidaTasks(
         }
     }
 
+    const events = Array.from(eventsByTaskId.values());
+    const remoteTags = await tagCatalog;
+    const tags = new Map<string, DidaTag>();
+    for (const name of normalizeDidaTagNames(events.flatMap(event => event.didaTags || []))) {
+        tags.set(didaTagKey(name), { name });
+    }
+    if (Array.isArray(remoteTags)) {
+        for (const tag of remoteTags) {
+            if (typeof tag?.name === 'string' && tag.name.trim()) tags.set(didaTagKey(tag.name), tag);
+        }
+    }
     return {
-        events: Array.from(eventsByTaskId.values()),
+        events,
         updatedSelectedProjects,
         inboxRealProjectId,
+        tags: [...tags.values()],
     };
 }
 
@@ -814,7 +833,8 @@ export async function createDidaTask(
     subscription: IcsSubscription,
     task: any,
     parentTask: any,
-    plugin: any
+    plugin: any,
+    tags: string[] = [],
 ): Promise<{
     uid: string;
     didaTaskId: string;
@@ -822,6 +842,8 @@ export async function createDidaTask(
     didaListId: string;
     didaParentTaskId?: string;
     didaEtag?: string;
+    didaTags: string[];
+    tagWriteFailed?: boolean;
     sort?: number;
     customGroupId: string;
     url: string;
@@ -852,6 +874,7 @@ export async function createDidaTask(
     }
 
     const payload = await buildDidaTaskPayloadFields(task, plugin);
+    if (tags.length > 0) payload.tags = tags;
     if (targetProjectId) {
         payload.projectId = targetProjectId;
     }
@@ -872,6 +895,9 @@ export async function createDidaTask(
     }
 
     const resolvedProjectId = created.projectId || targetProjectId || listId;
+    const confirmedTags = tags.length > 0
+        ? await confirmDidaTaskTags(token, resolvedProjectId, created.id, created, tags)
+        : { didaTags: normalizeDidaTagNames(created.tags) };
     if (listId === DIDA_INBOX_LIST_ID && created.projectId) {
         subscription.didaInboxProjectId = created.projectId;
     }
@@ -895,6 +921,7 @@ export async function createDidaTask(
         didaListId: listId,
         didaParentTaskId: created.parentId || remoteParentId,
         didaEtag: created.etag,
+        ...confirmedTags,
         sort: getLocalDidaTaskSort(created.sortOrder),
         customGroupId: getDidaGroupId(listId),
         url: `https://dida365.com/webapp/#p/${resolvedProjectId}/tasks/${created.id}`,
@@ -925,16 +952,37 @@ export async function updateDidaTaskParent(
     };
 }
 
+async function confirmDidaTaskTags(
+    token: string, projectId: string, taskId: string, response: DidaApiTask | null, expected: string[],
+): Promise<{ didaTags: string[]; tagWriteFailed?: boolean }> {
+    const reported = normalizeDidaTagNames(response?.tags);
+    if (Array.isArray(response?.tags) && sameDidaTagNames(reported, expected)) return { didaTags: reported };
+    try {
+        const task = await didaRequest<DidaApiTask | null>(token,
+            `/project/${encodeURIComponent(projectId)}/task/${encodeURIComponent(taskId)}`);
+        if (task?.id) {
+            const didaTags = normalizeDidaTagNames(task.tags);
+            return { didaTags, tagWriteFailed: !sameDidaTagNames(didaTags, expected) };
+        }
+    } catch (error) {
+        console.warn('Failed to verify Dida365 task tags:', error);
+    }
+    return { didaTags: reported, tagWriteFailed: true };
+}
+
 export async function updateDidaTask(
     subscription: IcsSubscription,
     currentTask: any,
     nextTask: any,
-    plugin: any
+    plugin: any,
+    tagChanges?: { add: string[]; remove: string[] },
 ): Promise<{
     didaProjectId: string;
     didaListId: string;
     didaEtag?: string;
     didaNoteFields?: DidaRemoteTaskEvent['didaNoteFields'];
+    didaTags?: string[];
+    tagWriteFailed?: boolean;
 }> {
     const token = (subscription.didaToken || '').trim();
     const taskId = nextTask?.didaTaskId || currentTask?.didaTaskId;
@@ -965,11 +1013,25 @@ export async function updateDidaTask(
         }
     }
 
-    // 2. Build update payload
+    let expectedTags: string[] | undefined;
+    if (tagChanges) {
+        const remote = await didaRequest<DidaApiTask>(token,
+            `/project/${encodeURIComponent(projectId)}/task/${encodeURIComponent(taskId)}`);
+        if (!remote?.id) throw new Error('Unable to read current Dida365 task tags');
+        const removed = new Set(tagChanges.remove.map(didaTagKey));
+        expectedTags = normalizeDidaTagNames([
+            ...normalizeDidaTagNames(remote.tags).filter(name => !removed.has(didaTagKey(name))),
+            ...tagChanges.add,
+        ]);
+    }
+
+    // Tag-only updates use the API's partial update request.
+    const updateTaskFields = !tagChanges || nextTask.didaBlockSyncPending || hasDidaRemoteTaskChanged(currentTask, nextTask);
     const payload: Record<string, any> = {
         id: taskId,
         projectId,
-        ...await buildDidaTaskPayloadFields(nextTask, plugin, currentTask),
+        ...(updateTaskFields ? await buildDidaTaskPayloadFields(nextTask, plugin, currentTask) : {}),
+        ...(expectedTags ? { tags: expectedTags } : {}),
     };
 
     const wasCompleted = Boolean(currentTask?.completed);
@@ -986,6 +1048,7 @@ export async function updateDidaTask(
             body: payload,
         }
     );
+    const confirmedTags = expectedTags ? await confirmDidaTaskTags(token, projectId, taskId, updated, expectedTags) : {};
 
     // 3. Complete task via dedicated endpoint when transitioned to completed
     if (!wasCompleted && isCompleted) {
@@ -1000,10 +1063,11 @@ export async function updateDidaTask(
         didaProjectId: projectId,
         didaListId: listId,
         didaEtag: updated?.etag || nextTask?.didaEtag,
-        didaNoteFields: currentTask?.didaNoteFields ? {
+        ...confirmedTags,
+        didaNoteFields: updateTaskFields && currentTask?.didaNoteFields ? {
             content: payload.content,
             desc: payload.desc ?? currentTask.didaNoteFields.desc,
-        } : undefined,
+        } : currentTask?.didaNoteFields,
     };
 }
 

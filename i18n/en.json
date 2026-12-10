@@ -1455,6 +1455,7 @@
     "didaRepeatCompletionPending": "Dida365 has completed this occurrence. Refresh the list to get the latest status.",
     "didaMoveToLocalReadOnly": "This Dida365 subscription does not allow deleting source tasks, so they cannot be moved to a local project.",
     "didaMoveToLocalFailed": "Some Dida365 tasks could not be moved to the local project. Refresh and try again.",
+    "didaTaskTagSyncFailed": "Task tags could not be synced to Dida365. Refresh and try again.",
     "didaSelectListsRequired": "Please select at least one Dida365 list to sync",
     "didaFetchListsFailed": "Failed to load Dida365 lists",
     "didaFetchListsSuccess": "Loaded ${count} lists",

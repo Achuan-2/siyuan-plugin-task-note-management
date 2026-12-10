@@ -2,11 +2,13 @@
 
 - 🔄 滴答清单与数据同步
   - 将滴答清单任务移入本地项目时，保留任务及其子任务为本地任务，并删除滴答清单中的原任务，避免后续同步覆盖本地看板分组。
+  - 将滴答清单标签同步为订阅项目标签并显示在对应任务上，在思源为订阅任务增删标签时同步写回滴答清单。
 
 ---
 
 - 🔄 Dida365 and data sync
   - Moving Dida365 tasks to a local project saves them and their subtasks locally and removes the originals from Dida365, so future syncs preserve the local board groups.
+  - Dida365 tags appear as project tags on the corresponding tasks. Adding or removing tags on subscribed tasks in SiYuan also updates Dida365.
 
 ## v7.3.2 / 20261206
 

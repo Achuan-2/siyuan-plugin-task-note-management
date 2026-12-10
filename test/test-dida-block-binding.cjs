@@ -26,6 +26,10 @@ function fixture() {
     let local = {};
     let subscriptionTasksCache;
     let localReminders = {};
+    let projectData = { project: { id: 'project' }, 'local-project': { id: 'local-project' } };
+    let tagCatalog = [];
+    let ignoreTagWrites = false;
+    const errors = [];
     let nextWriteStatus = 200;
     let nextCompletionStatus = 200;
     let loseNextCompletionResponse = false;
@@ -38,6 +42,7 @@ function fixture() {
     const fetch = async (url, { method, body }) => {
         const endpoint = new URL(url).pathname.replace('/open/v1', '');
         if (endpoint === '/project') return Response.json(subscription.didaSelectedProjects);
+        if (endpoint === '/tag') return tagCatalog === null ? Response.json({}, { status: 404 }) : Response.json(tagCatalog);
         const listData = endpoint.match(/^\/project\/([^/]+)\/data$/);
         if (listData) {
             if (failNextProjectRead) {
@@ -96,12 +101,13 @@ function fixture() {
         const status = nextWriteStatus;
         nextWriteStatus = 200;
         if (status !== 200) return Response.json({ errorMessage: 'Rate limit' }, { status });
+        const { tags, ...otherFields } = payload;
         const id = payload.id || `remote-${remote.size + 1}`;
         if (ignoreNextParentUpdate && payload.id && payload.parentId) {
             ignoreNextParentUpdate = false;
             return Response.json(remote.get(id));
         }
-        const task = { ...remote.get(id), ...payload, id, projectId: 'list' };
+        const task = { ...remote.get(id), ...otherFields, ...(!ignoreTagWrites && tags ? { tags } : {}), id, projectId: 'list' };
         if (!payload.id && createdSortOrder !== undefined) task.sortOrder = createdSortOrder;
         remote.set(id, task);
         return Response.json(task);
@@ -109,6 +115,7 @@ function fixture() {
 
     const dependencies = {
         '../api': {
+            pushErrMsg: async message => { errors.push(message); },
             putFile: async (_path, _isDir, body) => {
                 if (skipNextSubscriptionWrite) {
                     skipNextSubscriptionWrite = false;
@@ -184,10 +191,11 @@ function fixture() {
             localReminders = changes.apply(localReminders) ?? localReminders;
             changes.committed();
         },
-        loadProjectData: async () => ({ 'local-project': { id: 'local-project' } }),
+        loadProjectData: async () => structuredClone(projectData),
+        saveProjectData: async value => { projectData = structuredClone(value); },
     };
     return {
-        remote, writes, deletes, deleteStatuses, lostDeleteResponses, blockUpdates, subscription, plugin, api, completions,
+        remote, writes, deletes, deleteStatuses, lostDeleteResponses, blockUpdates, subscription, plugin, api, completions, errors,
         collectTaskDeletionIds: load('./taskTreeDeletion').collectTaskDeletionIds,
         sync: async () => assert.equal((await api.syncSubscription(plugin, subscription)).success, true),
         get: id => structuredClone(Object.values(local).find(task => task.didaTaskId === id)),
@@ -213,6 +221,8 @@ function fixture() {
         failNextProjectRead: () => { failNextProjectRead = true; },
         setCreatedSortOrder: value => { createdSortOrder = value; },
         ignoreNextParentUpdate: () => { ignoreNextParentUpdate = true; },
+        setTagCatalog: value => { tagCatalog = value; },
+        ignoreTagWrites: () => { ignoreTagWrites = true; },
     };
 }
 
@@ -902,6 +912,90 @@ test('滴答订阅项目内的任务随远端清单变动更新分组', async ()
     assert.equal(updated.didaListId, 'other-list');
     assert.equal(updated.customGroupId, 'dida_group_other-list');
     assert.equal(f.writes.length, 0);
+});
+
+test('滴答标签同步为项目标签和任务标签，复用同名标签并在目录不可用时从任务读取', async () => {
+    const f = fixture();
+    const projects = await f.plugin.loadProjectData();
+    projects.project.tags = [
+        { id: 'existing', name: '重要', color: '#123456' },
+        { id: 'default', name: '本地默认', color: '#654321' },
+    ];
+    f.subscription.tagIds = ['default'];
+    await f.plugin.saveProjectData(projects);
+    f.setTagCatalog([
+        { name: 'important', label: '重要', color: '#FF0000' },
+        { name: 'unused', label: '未使用', color: '#00FF00' },
+    ]);
+    f.remote.set('task', { id: 'task', projectId: 'list', tags: ['important', '临时', 'IMPORTANT'] });
+    await f.sync();
+
+    const tags = (await f.plugin.loadProjectData()).project.tags;
+    assert.deepEqual(tags.find(tag => tag.id === 'existing'), { id: 'existing', name: '重要', color: '#123456', didaName: 'important' });
+    assert.equal(tags.find(tag => tag.name === '未使用').color, '#00FF00');
+    const tempTagId = tags.find(tag => tag.name === '临时').id;
+    assert.deepEqual(f.get('task').tagIds, ['default', 'existing', tempTagId]);
+
+    f.setTagCatalog(null);
+    f.remote.get('task').tags = ['临时', '备用'];
+    await f.sync();
+    const fallbackTags = (await f.plugin.loadProjectData()).project.tags;
+    assert.deepEqual(fallbackTags.slice(0, tags.length), tags);
+    assert.deepEqual(f.get('task').tagIds, ['default', tempTagId, fallbackTags.find(tag => tag.name === '备用').id]);
+    assert.deepEqual(f.writes, []);
+});
+
+test('增删滴答任务标签只写回本次改动，保留远端刚添加的标签并支持清空', async () => {
+    const f = fixture();
+    f.setTagCatalog([{ name: 'first' }, { name: 'added' }, { name: 'remote' }]);
+    f.remote.set('task', { id: 'task', projectId: 'list', title: '滴答任务', tags: ['first'] });
+    await f.sync();
+    const { id } = f.get('task');
+    const reminders = await f.getReminders();
+    const stale = await f.getReminders();
+    const tags = (await f.plugin.loadProjectData()).project.tags;
+    const added = tags.find(tag => tag.didaName === 'added').id;
+    const remote = tags.find(tag => tag.didaName === 'remote').id;
+    f.remote.get('task').tags.push('remote');
+    reminders[id].tagIds.splice(0, 1, added);
+    await f.api.saveReminders(f.plugin, reminders);
+    assert.deepEqual(f.writes, [{ id: 'task', projectId: 'list', tags: ['remote', 'added'] }]);
+    assert.deepEqual(f.get('task').tagIds, [added, remote]);
+
+    await f.api.saveReminders(f.plugin, stale);
+    assert.equal(f.writes.length, 1);
+    const latest = await f.getReminders();
+    latest[id].tagIds = [];
+    await f.api.saveReminders(f.plugin, latest);
+    assert.deepEqual(f.writes[1], { id: 'task', projectId: 'list', tags: [] });
+    await f.sync();
+    assert.deepEqual(f.get('task').tagIds, []);
+});
+
+test('新建滴答任务可发送标签，服务端未应用标签时保留上次确认的标签和已创建的任务', async () => {
+    const f = fixture();
+    f.setTagCatalog([{ name: 'first' }, { name: 'added' }]);
+    f.remote.set('task', { id: 'task', projectId: 'list', tags: ['first'] });
+    await f.sync();
+    const { id, tagIds } = f.get('task');
+    const added = (await f.plugin.loadProjectData()).project.tags.find(tag => tag.didaName === 'added').id;
+    await f.save({ id: 'confirmed', projectId: 'project', title: '新任务', tagIds: [added] });
+    assert.deepEqual(f.remote.get('remote-2').tags, ['added']);
+    assert.deepEqual(f.get('remote-2').tagIds, [added]);
+
+    const reminders = await f.getReminders();
+    reminders[id].tagIds = [added];
+    f.ignoreTagWrites();
+    await assert.rejects(f.api.saveReminders(f.plugin, reminders), f.api.DidaTagSyncError);
+    assert.deepEqual(f.remote.get('task').tags, ['first']);
+    assert.deepEqual(f.get('task').tagIds, tagIds);
+
+    await f.save({ id: 'new', projectId: 'project', title: '新任务', tagIds: [added] });
+    assert.equal(f.get('remote-3').id, 'new');
+    assert.deepEqual(f.get('remote-3').tagIds, []);
+    assert.equal(f.errors.length, 1);
+    await f.sync();
+    assert.equal(f.remote.size, 3);
 });
 
 test('滴答任务的 sortOrder 转为看板降序，远端换序时更新原任务', async () => {

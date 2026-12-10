@@ -19,12 +19,15 @@ import { TaskHierarchyIndex } from './taskHierarchy';
 import { cloneTaskData } from './taskUndoPatch';
 import { carryReminderBaseline } from './reminderDraft';
 import { withSubscribedReminderTimes } from '../components/dataManager/repeatUtils';
+import { getDidaNamesForTagIds, getDidaTagAssignments, mergeDidaTaskTagIds, type DidaProjectTag } from './didaTaskTags';
 
 const didaSubscriptionOperations = new WeakMap<object, Map<string, Promise<unknown>>>();
 // Track the project seen by the editor without persisting it in the subscription file.
 const didaSourceProject = Symbol('didaSourceProject');
+const didaSourceTagIds = Symbol('didaSourceTagIds');
 
 export class DidaLocalMoveError extends Error {}
+export class DidaTagSyncError extends Error {}
 
 function runDidaSubscriptionOperation<T>(plugin: object, id: string, operation: () => Promise<T>): Promise<T> {
     let operations = didaSubscriptionOperations.get(plugin);
@@ -310,7 +313,11 @@ export async function getAllReminders(
                     }
 
                     const sourceProject = subscription.type === 'dida'
-                        ? { [didaSourceProject]: task.projectId || subscription.projectId }
+                        ? {
+                            [didaSourceProject]: task.projectId || subscription.projectId,
+                            [didaSourceTagIds]: [...(task.tagIds || [])],
+                            tagIds: task.tagIds ? [...task.tagIds] : undefined,
+                        }
                         : {};
                     // 处理重复事件 - 无需生成实例，直接透传
                     if (task.repeat && task.repeat.enabled) {
@@ -581,15 +588,32 @@ export async function setDidaSubscriptionTaskParent(plugin: any, child: any, par
 }
 
 async function createSubscribedDidaTask(plugin: any, subscription: IcsSubscription, task: any, parent: any) {
-    const created = await createDidaTask(subscription, task, parent, plugin);
+    const projectTags = task.tagIds?.length ? await loadDidaProjectTags(plugin, subscription.projectId) : [];
+    const names = getDidaNamesForTagIds(projectTags, task.tagIds || []);
+    const { tagWriteFailed, ...created } = await createDidaTask(subscription, task, parent, plugin, names);
+    const selected = getDidaTagAssignments({}, names, projectTags);
+    const tagAssignments = names.length > 0
+        ? getDidaTagAssignments({ ...task, didaTagIds: selected.didaTagIds }, created.didaTags, projectTags)
+        : {};
+    // The task already has a remote ID. A failed tag verification must not retry the CREATE.
+    if (tagWriteFailed) {
+        void pushErrMsg(i18n('didaTaskTagSyncFailed')).catch(error => console.warn('Failed to show tag sync error:', error));
+    }
     return {
         ...task,
         ...created,
+        ...tagAssignments,
         sort: created.sort ?? task.sort,
         customGroupId: task.parentId ? created.customGroupId : task.customGroupId || created.customGroupId,
         url: task.url || created.url,
         subscriptionType: 'dida',
     };
+}
+
+async function loadDidaProjectTags(plugin: any, projectId: string): Promise<DidaProjectTag[]> {
+    const projects = await plugin.loadProjectData();
+    const tags = projects?.[projectId]?.tags;
+    return Array.isArray(tags) ? tags.filter(tag => tag?.id && typeof tag.name === 'string') : [];
 }
 
 /** Persist only the new child in its parent's subscription, with errors propagated to the editor. */
@@ -631,14 +655,16 @@ async function syncDidaTaskChanges(
     subscription: IcsSubscription,
     currentTasks: any,
     nextTasks: any,
-    touchedIds?: Set<string>
-): Promise<{ tasks: any; refresh: boolean; completionError?: unknown }> {
+    touchedIds: Set<string>,
+    tagEdits: Set<string>,
+): Promise<{ tasks: any; refresh: boolean; completionError?: unknown; tagSyncFailed: boolean }> {
     const canEdit = isSubscriptionEditable(subscription);
     const canDelete = isSubscriptionDeletable(subscription);
     const syncedTasks = { ...(nextTasks || {}) };
     let refresh = false;
     let completionError: unknown;
     let rateLimited = false;
+    const projectTags = tagEdits.size ? await loadDidaProjectTags(plugin, subscription.projectId) : [];
 
     // Preserve any existing manualDelete markers
     for (const [id, task] of Object.entries(currentTasks || {}) as [string, any][]) {
@@ -729,7 +755,17 @@ async function syncDidaTaskChanges(
 
         if (rateLimited) break;
 
-        if (!isNew && currentTask && !nextTask.didaBlockSyncPending && !hasDidaRemoteTaskChanged(currentTask, nextTask)) {
+        let tagChanges: { add: string[]; remove: string[] } | undefined;
+        if (canEdit && tagEdits.has(id)) {
+            const before = new Set<string>(currentTask.tagIds || []);
+            const after = new Set<string>(nextTask.tagIds || []);
+            const add = getDidaNamesForTagIds(projectTags, [...after].filter(tag => !before.has(tag)));
+            const remove = getDidaNamesForTagIds(projectTags, [...before].filter(tag => !after.has(tag)));
+            if (add.length || remove.length) tagChanges = { add, remove };
+            else tagEdits.delete(id);
+        }
+
+        if (!isNew && currentTask && !tagChanges && !nextTask.didaBlockSyncPending && !hasDidaRemoteTaskChanged(currentTask, nextTask)) {
             continue;
         }
 
@@ -752,7 +788,7 @@ async function syncDidaTaskChanges(
         }
 
         try {
-            const result = await updateDidaTask(subscription, currentTask || nextTask, nextTask, plugin);
+            const result = await updateDidaTask(subscription, currentTask || nextTask, nextTask, plugin, tagChanges);
             syncedTasks[id] = {
                 ...nextTask,
                 didaProjectId: result.didaProjectId,
@@ -761,6 +797,12 @@ async function syncDidaTaskChanges(
                 didaNoteFields: result.didaNoteFields,
                 subscriptionType: 'dida',
             };
+            if (tagChanges && !result.tagWriteFailed && result.didaTags) {
+                Object.assign(syncedTasks[id], getDidaTagAssignments(nextTask, result.didaTags, projectTags), {
+                    didaTags: result.didaTags,
+                });
+                tagEdits.delete(id);
+            }
             delete syncedTasks[id].didaBlockSyncPending;
         } catch (e: any) {
             console.warn(`[Dida365] UPDATE failed for task ${id}, keeping local state:`, e?.message || e);
@@ -771,7 +813,11 @@ async function syncDidaTaskChanges(
         }
     }
 
-    return { tasks: syncedTasks, refresh, completionError };
+    // Keep the last confirmed assignments for failed and rate-limited updates.
+    for (const id of tagEdits) {
+        syncedTasks[id] = { ...syncedTasks[id], tagIds: currentTasks[id].tagIds, didaTagIds: currentTasks[id].didaTagIds };
+    }
+    return { tasks: syncedTasks, refresh, completionError, tagSyncFailed: tagEdits.size > 0 };
 }
 
 async function refreshDidaBlockBindings(plugin: any, before: any, after: any): Promise<void> {
@@ -818,6 +864,7 @@ async function saveSubscriptionReminderTasksInternal(
 ): Promise<void> {
     const currentTasks = await loadSubscriptionTasks(plugin, subscription.id);
     const touchedIds = new Set<string>(Object.keys(nextTasks || {}));
+    const tagEdits = new Set<string>();
     
     // Merge the incoming updates (nextTasks) into the full list of current tasks
     const mergedTasks = { ...(currentTasks || {}) };
@@ -834,6 +881,17 @@ async function saveSubscriptionReminderTasksInternal(
         mergedTasks[id] = isDida && current?.didaTaskId && current.didaTaskId === next?.didaTaskId
             ? { ...next, parentId: current.parentId, didaParentTaskId: current.didaParentTaskId, didaReminderTimes: current.didaReminderTimes }
             : next;
+        if (isDida && current?.didaTaskId && current.didaTaskId === next?.didaTaskId &&
+            next.projectId === subscription.projectId) {
+            const latest: string[] = current.tagIds || [];
+            const merged = mergeDidaTaskTagIds(next[didaSourceTagIds] || latest, next.tagIds || [], latest);
+            if (JSON.stringify(merged) !== JSON.stringify(latest)) tagEdits.add(id);
+            Object.assign(mergedTasks[id], {
+                tagIds: tagEdits.has(id) ? merged : current.tagIds,
+                didaTagIds: current.didaTagIds,
+                didaTags: current.didaTags,
+            });
+        }
     });
 
     let tasksToSave = mergedTasks;
@@ -842,7 +900,7 @@ async function saveSubscriptionReminderTasksInternal(
     if (isCalDavSubscription(subscription)) {
         tasksToSave = await syncCalDavTaskChanges(subscription, currentTasks, tasksToSave, touchedIds);
     } else if (isDida) {
-        didaResult = await syncDidaTaskChanges(plugin, subscription, currentTasks, tasksToSave, touchedIds);
+        didaResult = await syncDidaTaskChanges(plugin, subscription, currentTasks, tasksToSave, touchedIds, tagEdits);
         tasksToSave = didaResult.tasks;
     }
 
@@ -857,6 +915,10 @@ async function saveSubscriptionReminderTasksInternal(
     }
     if (didaResult?.refresh) await syncSubscriptionInternal(plugin, subscription);
     if (didaResult?.completionError) throw didaResult.completionError;
+    if (didaResult?.tagSyncFailed) {
+        window.dispatchEvent(new CustomEvent('reminderUpdated', { detail: { source: 'icsSubscription' } }));
+        throw new DidaTagSyncError(i18n('didaTaskTagSyncFailed'));
+    }
 }
 
 export async function deleteSubscriptionReminderTask(plugin: any, reminder: any): Promise<void> {
@@ -984,6 +1046,7 @@ function toLocalDidaTask(task: any, source: any): any {
         if (key.startsWith('dida')) delete local[key];
     }
     delete local[didaSourceProject];
+    delete local[didaSourceTagIds];
     delete local.uid;
     if (local.note === undefined && !local.notes) local.note = local.description;
     delete local.description;
@@ -1262,7 +1325,8 @@ async function buildTasksFromSubscriptionEvents(
     plugin: any,
     subscription: IcsSubscription,
     events: Array<ParsedIcsEvent & Record<string, any>>,
-    existingTasks: any
+    existingTasks: any,
+    projectTags: DidaProjectTag[],
 ): Promise<any> {
     // Build set of manually-deleted UIDs so they don't reappear after sync
     const manuallyDeletedUids = new Set<string>();
@@ -1313,6 +1377,9 @@ async function buildTasksFromSubscriptionEvents(
         const isCompleted = isDida
             ? Boolean(event.completed)
             : (preserveCompleted ? existingTask.completed : event.completed || isPast);
+        const didaTagAssignments = isDida && (!existingTask || existingTask.projectId === subscription.projectId)
+            ? getDidaTagAssignments(existingTask || { tagIds: subscription.tagIds }, event.didaTags || [], projectTags)
+            : {};
 
         let restoredBinding: { blockId: string; docId?: string } | undefined;
         if (isDida && event.blockId && !existingTask?.didaBlockSyncPending) {
@@ -1359,6 +1426,7 @@ async function buildTasksFromSubscriptionEvents(
                 ...(event.didaKind !== undefined ? { didaKind: event.didaKind } : {}),
                 ...(event.didaItems !== undefined ? { didaItems: event.didaItems } : {}),
                 ...(event.didaTags !== undefined ? { didaTags: event.didaTags } : {}),
+                ...didaTagAssignments,
                 ...(isDida && event.sort !== undefined ? { sort: event.sort } : {}),
                 ...(isDida ? {
                     didaNoteFields: event.didaNoteFields,
@@ -1388,6 +1456,7 @@ async function buildTasksFromSubscriptionEvents(
                 categoryId: subscription.categoryId,
                 priority: event.priority || subscription.priority || 'none',
                 tagIds: subscription.tagIds || [],
+                ...didaTagAssignments,
                 completed: isCompleted,
                 completedAt: isDida && isCompleted ? event.completedAt : undefined,
                 kanbanStatus: isCompleted ? 'completed' : defaultKanbanStatus,
@@ -1449,6 +1518,7 @@ async function syncSubscriptionInternal(
     try {
         const subscriptionType = subscription.type || 'ics';
         let events: Array<ParsedIcsEvent & Record<string, any>>;
+        let projectTags: DidaProjectTag[] = [];
 
         if (subscriptionType === 'caldav') {
             const remoteEvents = await fetchCalDavEvents(subscription);
@@ -1466,11 +1536,11 @@ async function syncSubscriptionInternal(
                 subscription.didaInboxProjectId = didaResult.inboxRealProjectId;
             }
             if (subscription.projectId) {
-                await syncDidaProjectGroups(
+                projectTags = await syncDidaProjectGroups(
                     plugin,
                     subscription.projectId,
                     didaResult.updatedSelectedProjects,
-                    { preferCustomMode: true }
+                    { preferCustomMode: true, tags: didaResult.tags }
                 );
             }
         } else {
@@ -1479,7 +1549,7 @@ async function syncSubscriptionInternal(
         }
 
         const existingTasks = await loadSubscriptionTasks(plugin, subscription.id);
-        const tasks = await buildTasksFromSubscriptionEvents(plugin, subscription, events, existingTasks);
+        const tasks = await buildTasksFromSubscriptionEvents(plugin, subscription, events, existingTasks, projectTags);
 
         // 无变化时不重写文件或刷新视图；空订阅也要保留手动删除标记。
         if (!isSameReminderPayload(existingTasks, tasks)) {
@@ -1618,7 +1688,9 @@ export async function updateSubscriptionTaskMetadata(
                 projectId: subscription.projectId,
                 categoryId: subscription.categoryId,
                 priority: subscription.priority || 'none',
-                tagIds: subscription.tagIds || [],
+                tagIds: subscription.type === 'dida'
+                    ? [...new Set([...(subscription.tagIds || []), ...(tasks[id].didaTagIds || [])])]
+                    : subscription.tagIds || [],
             };
         }
 

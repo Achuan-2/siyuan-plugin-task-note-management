@@ -49,7 +49,7 @@ import { SubtasksDialog } from "../dialog/SubtasksDialog";
 import { buildQuickDateMenuItems, openQuickDateEditDialog } from "../menu/QuickDateMenu";
 import { createStatusMenuIcon } from "../menu/StatusMenu";
 import { BlockBindingDialog } from "../dialog/BlockBindingDialog";
-import { DidaLocalMoveError, canCreateDidaSubtasks, canSetDidaTaskParent, getAllReminders, getEditableSubscriptionProjectIds, isWritableSubscriptionType, saveReminders, loadSubscriptions, syncSubscription, deleteSubscriptionReminderTask, deleteDidaSubscriptionTasks, setDidaSubscriptionTaskParent } from '../../utils/icsSubscription';
+import { DidaLocalMoveError, DidaTagSyncError, canCreateDidaSubtasks, canSetDidaTaskParent, getAllReminders, getEditableSubscriptionProjectIds, isWritableSubscriptionType, saveReminders, loadSubscriptions, syncSubscription, deleteSubscriptionReminderTask, deleteDidaSubscriptionTasks, setDidaSubscriptionTaskParent } from '../../utils/icsSubscription';
 import { collectTaskDeletionIds } from '../../utils/taskTreeDeletion';
 import { VipManager } from "../vip/vip";
 
@@ -3077,26 +3077,25 @@ export class ProjectKanbanView {
     private async toggleTaskTag(task: any, tagId: string) {
         try {
             const reminderData = await this.getReminders();
-
-            // 如果是重复实例，优先走实例处理逻辑；否则确保目标任务存在
-            if (!(task.isRepeatInstance && task.originalId)) {
-                if (!reminderData[task.id]) {
-                    showMessage(i18n("taskNotExist"));
-                    return;
-                }
+            const dbId = task.isRepeatInstance && task.originalId ? task.originalId : task.id;
+            const baseTask = reminderData[dbId];
+            if (!baseTask) {
+                showMessage(i18n("taskNotExist"));
+                return;
             }
+            const isDida = baseTask.subscriptionType === 'dida';
 
             // 获取标签名称用于显示
             const projectManager = this.projectManager;
             const projectTags = await projectManager.getProjectTags(this.getTaskRealProjectId(task) || this.projectId);
             const tag = projectTags.find(t => t.id === tagId);
-            const tagName = tag?.name || tagId;
+            const tagName = this.escapeTagMenuHTML(tag?.name || tagId);
 
             // 如果当前处于标签筛选状态，变更后需要重新过滤，因此仍走全量刷新
             const filterActive = this.isFilterActive && this.selectedFilterTags.size > 0;
 
             // 支持重复实例：如果是实例，写入原始提醒的 repeat.instanceModifications[date]
-            if (task.isRepeatInstance && task.originalId) {
+            if (task.isRepeatInstance && task.originalId && !isDida) {
                 const instanceDate = task.date;
                 const originalId = task.originalId;
                 // 获取原始及其后代原始ID
@@ -3169,11 +3168,11 @@ export class ProjectKanbanView {
             }
 
             // 计算要更新的任务列表：包含当前任务及其所有后代
-            const toUpdateIds = [task.id, ...this.getAllDescendantIds(task.id, reminderData)];
+            const toUpdateIds = [dbId, ...this.getAllDescendantIds(dbId, reminderData)];
 
             // 更新所有相关任务的标签
             let updatedCount = 0;
-            const currentTags = reminderData[task.id].tagIds || [];
+            const currentTags = baseTask.tagIds || [];
             const tagIndex = currentTags.indexOf(tagId);
             const isAdding = tagIndex === -1;
 
@@ -3206,7 +3205,7 @@ export class ProjectKanbanView {
                 if (changed) {
                     updatedCount++;
                     const localTask = this.tasks.find(t => t.id === taskId);
-                    if (localTask) {
+                    if (localTask && !isDida) {
                         localTask.tagIds = [...tags];
                         this.updateTaskElementDOM(taskId, { tagIds: localTask.tagIds });
                     }
@@ -3226,12 +3225,12 @@ export class ProjectKanbanView {
             }
 
             // 标签筛选状态下重新应用过滤，否则直接更新 DOM 即可
-            if (filterActive) {
+            if (filterActive || isDida) {
                 this.queueLoadTasks();
             }
         } catch (error) {
             console.error("Failed to toggle task tag:", error);
-            showMessage(i18n("setTaskTagFailed"));
+            showMessage(error instanceof DidaTagSyncError ? error.message : i18n('setTaskTagFailed'));
             this.queueLoadTasks();
         }
     }
@@ -16775,6 +16774,14 @@ export class ProjectKanbanView {
                     continue;
                 }
 
+                // Dida365 stores tags on the recurring task itself.
+                if (uiTask.isRepeatInstance && taskInDb.subscriptionType === 'dida' && updates.tagIds !== undefined &&
+                    JSON.stringify(taskInDb.tagIds || []) !== JSON.stringify(updates.tagIds)) {
+                    taskInDb.tagIds = [...updates.tagIds];
+                    hasChanges = true;
+                    updatedCount++;
+                }
+
                 // console.log('[Kanban] Processing task update:', { taskId, title: taskInDb.title, dbId });
 
                 if (uiTask.isRepeatInstance && uiTask.originalId) {
@@ -17136,7 +17143,7 @@ export class ProjectKanbanView {
 
         } catch (e) {
             console.error("Batch update failed", e);
-            showMessage(e instanceof DidaLocalMoveError ? e.message : i18n('operationFailedRetry'));
+            showMessage(e instanceof DidaLocalMoveError || e instanceof DidaTagSyncError ? e.message : i18n('operationFailedRetry'));
         }
     }
 
