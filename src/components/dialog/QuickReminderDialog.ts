@@ -18,6 +18,7 @@ import { PomodoroSessionsDialog } from "./PomodoroSessionsDialog";
 import { setTaskMetadataText, renderTaskMetadataIcon, renderTaskMetadataText, type TaskMetadataIcon } from "../render/taskMetadataIcons";
 import { collectTaskDeletionIds, deleteTaskTree } from "../../utils/taskTreeDeletion";
 import {
+    DidaLocalMoveError,
     getAllReminders,
     getEditableSubscriptionByProjectId,
     isSubscriptionDeletable,
@@ -7170,7 +7171,11 @@ export class QuickReminderDialog {
                 return;
             }
 
-            const reminderData: any = await this.plugin.loadReminderData(true);
+            const isDidaTaskEdit = this.mode === 'edit' && this.reminder?.subscriptionType === 'dida' &&
+                !(this.isInstanceEdit && this.reminder.isInstance);
+            const reminderData: any = isDidaTaskEdit
+                ? await getAllReminders(this.plugin, undefined, true, 'none', { strict: true })
+                : await this.plugin.loadReminderData(true);
             if (this.localEditSnapshot) {
                 const { id, instanceDate, values } = this.localEditSnapshot;
                 const task = reminderData[id];
@@ -7287,6 +7292,9 @@ export class QuickReminderDialog {
                     reminderId = this.reminder.id;
                     // 保留最新记录中的非表单字段，防止旧弹窗覆盖期间更新的统计和实例数据。
                     const latestReminder = reminderData[reminderId];
+                    if (isDidaTaskEdit && (!latestReminder?.isSubscribed || latestReminder.subscriptionId !== this.reminder.subscriptionId)) {
+                        throw new DidaLocalMoveError(i18n('taskSaveConflict'));
+                    }
                     if (!latestReminder && !this.reminder.isSubscribed) {
                         throw new Error('任务已不存在，请刷新后重试');
                     }
@@ -7603,6 +7611,7 @@ export class QuickReminderDialog {
                 : null;
             if (reminder.isSubscribed || targetWritableSub) {
                 await saveReminders(this.plugin, reminderData);
+                reminder = reminderData[reminderId];
                 if ((this.mode === 'quick' || this.mode === 'block') && reminder.subscriptionType === 'dida') {
                     const syncedTasks = await loadSubscriptionTasks(this.plugin, reminder.subscriptionId);
                     reminder.sort = syncedTasks[reminderId]?.sort ?? reminder.sort;
@@ -7676,6 +7685,8 @@ export class QuickReminderDialog {
             // 保存失败时保留表单，用户可以重试。
             if (error instanceof TaskSyncBusy) {
                 showMessage(i18n('taskSaveSyncBusy'), 4000, 'error');
+            } else if (error instanceof DidaLocalMoveError) {
+                showMessage(error.message, 4000, 'error');
             } else if (!(error instanceof ReminderSaveConflict)) {
                 showMessage(this.mode === 'edit' ? i18n("updateReminderFailed") : i18n("saveReminderFailed"));
             }

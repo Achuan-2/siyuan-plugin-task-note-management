@@ -57,8 +57,10 @@ export class TaskActionUndo {
                 this.deletedNotesSnapshot = await snapshotTaskNotes(this.plugin, removedTasks);
             }
             await this.saveChanges(data);
-            // Completing a Dida365 occurrence advances the remote series. A local undo cannot reverse that operation.
-            this.patches = this.completesDidaOccurrence ? [] : patches;
+            // Local undo cannot restore a deleted Dida365 task or reverse an advanced occurrence.
+            const movedDidaToLocal = Object.keys(after).some(id => after[id]?.subscriptionType === 'dida' &&
+                after[id].isSubscribed && data[id] && !data[id].isSubscribed);
+            this.patches = this.completesDidaOccurrence || movedDidaToLocal ? [] : patches;
             this.before = null;
         } finally {
             this.saveInProgress = false;

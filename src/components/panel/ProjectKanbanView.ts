@@ -49,7 +49,7 @@ import { SubtasksDialog } from "../dialog/SubtasksDialog";
 import { buildQuickDateMenuItems, openQuickDateEditDialog } from "../menu/QuickDateMenu";
 import { createStatusMenuIcon } from "../menu/StatusMenu";
 import { BlockBindingDialog } from "../dialog/BlockBindingDialog";
-import { canCreateDidaSubtasks, canSetDidaTaskParent, getAllReminders, getEditableSubscriptionProjectIds, isWritableSubscriptionType, saveReminders, loadSubscriptions, syncSubscription, deleteSubscriptionReminderTask, deleteDidaSubscriptionTasks, setDidaSubscriptionTaskParent } from '../../utils/icsSubscription';
+import { DidaLocalMoveError, canCreateDidaSubtasks, canSetDidaTaskParent, getAllReminders, getEditableSubscriptionProjectIds, isWritableSubscriptionType, saveReminders, loadSubscriptions, syncSubscription, deleteSubscriptionReminderTask, deleteDidaSubscriptionTasks, setDidaSubscriptionTaskParent } from '../../utils/icsSubscription';
 import { collectTaskDeletionIds } from '../../utils/taskTreeDeletion';
 import { VipManager } from "../vip/vip";
 
@@ -17136,7 +17136,7 @@ export class ProjectKanbanView {
 
         } catch (e) {
             console.error("Batch update failed", e);
-            showMessage("Batch update failed");
+            showMessage(e instanceof DidaLocalMoveError ? e.message : i18n('operationFailedRetry'));
         }
     }
 

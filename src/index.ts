@@ -614,8 +614,9 @@ export default class ReminderPlugin extends Plugin {
     /**
      * 保存提醒数据，并更新缓存
      * @param data 提醒数据
+     * @param options 滴答迁移回滚时，删除临时本地副本仍需保留订阅任务的备注文件
      */
-    public async saveReminderData(data: any, source = data): Promise<void> {
+    public async saveReminderData(data: any, source = data, options?: { preserveTaskNotes?: boolean }): Promise<void> {
         try {
             const changes = prepareReminderSave(data, source);
             const { before, after } = await this.protectedStorage.update<Record<string, any>>(
@@ -625,7 +626,7 @@ export default class ReminderPlugin extends Plugin {
             changes.committed();
             this.reminderDataCache = after || {};
             this.data[REMINDER_DATA_FILE] = after;
-            if (before && before !== after) {
+            if (!options?.preserveTaskNotes && before && before !== after) {
                 const { removedTasks, keepNoteIds } = diffTaskNoteIndex(buildTaskNoteIndex(before), after);
                 if (removedTasks.length > 0) {
                     void cleanupDeletedTaskNotes(this, removedTasks, after, { keepNoteIds }).catch(err => {

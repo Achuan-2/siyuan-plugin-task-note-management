@@ -21,6 +21,7 @@ function fixture() {
     const writes = [];
     const deletes = [];
     const deleteStatuses = new Map();
+    const lostDeleteResponses = new Set();
     const blockUpdates = [];
     let local = {};
     let subscriptionTasksCache;
@@ -31,6 +32,8 @@ function fixture() {
     let failNextProjectRead = false;
     let createdSortOrder;
     let ignoreNextParentUpdate = false;
+    let rejectNextLocalMove = false;
+    let skipNextSubscriptionWrite = false;
 
     const fetch = async (url, { method, body }) => {
         const endpoint = new URL(url).pathname.replace('/open/v1', '');
@@ -84,6 +87,7 @@ function fixture() {
             const status = deleteStatuses.get(taskId);
             if (status) return Response.json({ errorMessage: 'Delete failed' }, { status });
             remote.delete(taskId);
+            if (lostDeleteResponses.has(taskId)) return Response.json({}, { status: 503 });
             return new Response(null, { status: 204 });
         }
         assert.equal(method, 'POST');
@@ -105,14 +109,25 @@ function fixture() {
 
     const dependencies = {
         '../api': {
-            putFile: async (_path, _isDir, body) => { local = JSON.parse(await body.text()); },
+            putFile: async (_path, _isDir, body) => {
+                if (skipNextSubscriptionWrite) {
+                    skipNextSubscriptionWrite = false;
+                    return;
+                }
+                local = JSON.parse(await body.text());
+            },
             getBlockByID: async id => ({ id, root_id: docId }),
             updateBindBlockAtrrs: async (id, _plugin, reminders) => {
                 blockUpdates.push([id, Object.values(reminders).filter(task => task.blockId === id).map(task => task.id)]);
             },
         },
         '../pluginInstance': { i18n: () => '' },
-        '../components/dataManager/repeatUtils': { parseReminderInstanceId: () => null },
+        '../components/dataManager/repeatUtils': {
+            parseReminderInstanceId: () => null,
+            withSubscribedReminderTimes: task => task.didaReminderTimes?.length
+                ? { ...task, reminderTimes: [...(task.reminderTimes || []), ...task.didaReminderTimes] }
+                : task,
+        },
         './icsImport': {
             resolveDefaultKanbanStatus: async () => 'todo',
             formatDate: date => date.toLocaleDateString('sv-SE'),
@@ -148,18 +163,31 @@ function fixture() {
     };
     let nextId = 0;
     const api = load('./icsSubscription');
+    const { createReminderDraft, prepareReminderSave } = load('./reminderDraft');
     const plugin = {
         loadSubscriptionData: async () => ({ subscriptions: { [subscription.id]: subscription } }),
         loadSubscriptionTasks: async (_id, update = false) => {
             if (update || !subscriptionTasksCache) subscriptionTasksCache = structuredClone(local);
             return subscriptionTasksCache;
         },
-        loadReminderData: async () => structuredClone(localReminders),
-        saveReminderData: async value => { localReminders = structuredClone(value); },
-        loadProjectData: async () => ({}),
+        loadReminderData: async () => createReminderDraft(localReminders),
+        saveReminderData: async (value, source = value) => {
+            if (rejectNextLocalMove && Object.values(value).some(task => task.projectId === 'local-project')) {
+                rejectNextLocalMove = false;
+                throw new Error('Unable to save local tasks');
+            }
+            if (!Object.getOwnPropertySymbols(source).length) {
+                localReminders = structuredClone(value);
+                return;
+            }
+            const changes = prepareReminderSave(value, source);
+            localReminders = changes.apply(localReminders) ?? localReminders;
+            changes.committed();
+        },
+        loadProjectData: async () => ({ 'local-project': { id: 'local-project' } }),
     };
     return {
-        remote, writes, deletes, deleteStatuses, blockUpdates, subscription, plugin, api, completions,
+        remote, writes, deletes, deleteStatuses, lostDeleteResponses, blockUpdates, subscription, plugin, api, completions,
         collectTaskDeletionIds: load('./taskTreeDeletion').collectTaskDeletionIds,
         sync: async () => assert.equal((await api.syncSubscription(plugin, subscription)).success, true),
         get: id => structuredClone(Object.values(local).find(task => task.didaTaskId === id)),
@@ -170,6 +198,15 @@ function fixture() {
         getReminders: () => api.getAllReminders(plugin),
         getEnvironmentSafeReminders: () => load('./reminderLoadUtils').getEnvironmentSafeAllReminders(plugin),
         save: task => api.saveReminders(plugin, { [task.id]: task }),
+        moveToLocal: async id => {
+            const reminders = await api.getAllReminders(plugin);
+            const task = reminders[id];
+            task.projectId = 'local-project';
+            task.customGroupId = 'local-group';
+            await api.saveReminders(plugin, reminders);
+        },
+        rejectNextLocalMove: () => { rejectNextLocalMove = true; },
+        skipNextSubscriptionWrite: () => { skipNextSubscriptionWrite = true; },
         rateLimitNextWrite: () => { nextWriteStatus = 429; },
         rateLimitNextCompletion: () => { nextCompletionStatus = 429; },
         loseNextCompletionResponse: () => { loseNextCompletionResponse = true; },
@@ -193,7 +230,7 @@ test('滴答父任务下新建子任务，使用远端父 ID 和父任务所属�
     assert.equal(created.parentId, parent.id);
     assert.equal(created.didaParentTaskId, parent.didaTaskId);
     assert.equal(created.caldavEditable, true);
-    assert.deepEqual(await f.plugin.loadReminderData(), {});
+    assert.deepEqual(Object.keys(await f.plugin.loadReminderData()), []);
 
     await f.api.createDidaSubscriptionSubtask(f.plugin, parent, child);
     assert.equal(f.writes.length, 1);
@@ -212,7 +249,7 @@ test('滴答拒绝写入或订阅改为只读时，子任务创建失败且不�
     f.rateLimitNextWrite();
     await assert.rejects(f.api.createDidaSubscriptionSubtask(f.plugin, parent, child), { status: 429 });
     assert.equal((await f.getReminders())[child.id], undefined);
-    assert.deepEqual(await f.plugin.loadReminderData(), {});
+    assert.deepEqual(Object.keys(await f.plugin.loadReminderData()), []);
     f.subscription.readonly = true;
     await assert.rejects(f.api.createDidaSubscriptionSubtask(f.plugin, parent, child), /subscription is not editable/);
     assert.equal(f.writes.length, 1);
@@ -283,7 +320,7 @@ test('调整滴答任务的父任务时使用原任务 ID，同步后保留新�
     assert.equal(f.get('grandchild').parentId, child.id);
     assert.equal(f.get('child').note, '备注');
     assert.equal(f.get('child').title, '更新标题');
-    assert.deepEqual(await f.plugin.loadReminderData(), {});
+    assert.deepEqual(Object.keys(await f.plugin.loadReminderData()), []);
 });
 
 test('拖拽拒绝循环、失效的目标和跨清单关系，远端失败时保留原层级', async () => {
@@ -392,7 +429,7 @@ test('看板右键为可写滴答任务打开子任务编辑，保存后写回�
     assert.equal(await dialog.persistInlineTitle({ id: 'inline-child', parentId: parent.id, title: '行内子任务' }), true);
     assert.equal(dialog.subtasks[0].isSubscribed, true);
     assert.equal(dialog.subtasks[0].didaParentTaskId, parent.didaTaskId);
-    assert.deepEqual(await f.plugin.loadReminderData(), {});
+    assert.deepEqual(Object.keys(await f.plugin.loadReminderData()), []);
 });
 
 test('子任务详情从订阅读取父任务标题，本地任务仍在本地查找', async () => {
@@ -723,7 +760,7 @@ test('限流后的解绑保留本地状态，重新保存清除远端链接并�
     assert.equal(f.get('checklist').blockId, null);
 });
 
-test('滴答任务移入本地项目后，重新同步保留本地分组或未分组状态', async () => {
+test('旧版已经放在本地项目中的滴答任务仅改分组时，不会删除远端任务', async () => {
     const f = fixture();
     f.remote.set('task', { id: 'task', projectId: 'list', title: '滴答任务' });
     await f.sync();
@@ -745,6 +782,107 @@ test('滴答任务移入本地项目后，重新同步保留本地分组或未�
     await f.sync();
     assert.equal(f.get('task').customGroupId, undefined);
     assert.equal(f.writes.length, 0);
+    assert.deepEqual(f.deletes, []);
+});
+
+test('滴答任务迁移到本地看板后删除远端原任务，后续同步保留本地任务和分组', async () => {
+    const f = fixture();
+    f.remote.set('parent', { id: 'parent', projectId: 'list', title: '父任务', content: `${blockLink(blockA)}\n\n正文` });
+    f.remote.set('child', { id: 'child', projectId: 'list', parentId: 'parent', title: '子任务' });
+    await f.sync();
+    const parent = f.get('parent');
+    const child = f.get('child');
+    const staleReminders = await f.getReminders();
+
+    await f.moveToLocal(parent.id);
+    assert.deepEqual(f.deletes, [['list', 'child'], ['list', 'parent']]);
+    assert.equal(f.remote.size, 0);
+    assert.equal(f.get('parent'), undefined);
+    assert.equal(f.get('child'), undefined);
+
+    await f.api.saveReminders(f.plugin, staleReminders);
+    await f.sync();
+    const reminders = await f.getReminders();
+    assert.equal(reminders[parent.id].projectId, 'local-project');
+    assert.equal(reminders[parent.id].customGroupId, 'local-group');
+    assert.equal(reminders[parent.id].note, '正文');
+    assert.equal(reminders[parent.id].blockId, blockA);
+    assert.equal(reminders[parent.id].subscriptionId, undefined);
+    assert.equal(reminders[parent.id].didaTaskId, undefined);
+    assert.equal(reminders[child.id].projectId, 'local-project');
+    assert.equal(reminders[child.id].parentId, parent.id);
+    assert.equal(reminders[child.id].customGroupId, 'local-group');
+    assert.deepEqual(f.writes, []);
+});
+
+test('禁止删除或本地任务保存失败时，迁移不删除滴答原任务', async () => {
+    const f = fixture();
+    f.remote.set('task', { id: 'task', projectId: 'list', title: '滴答任务' });
+    await f.sync();
+    const { id } = f.get('task');
+
+    f.subscription.caldavDeletable = false;
+    await assert.rejects(f.moveToLocal(id), f.api.DidaLocalMoveError);
+    f.subscription.caldavDeletable = true;
+    f.rejectNextLocalMove();
+    await assert.rejects(f.moveToLocal(id), /Unable to save local tasks/);
+    assert.deepEqual(f.deletes, []);
+    assert.equal(f.get('task').projectId, 'project');
+    assert.equal((await f.plugin.loadReminderData())[id], undefined);
+});
+
+test('子任务删除失败时保留滴答父任务，重试后完成迁移', async () => {
+    const f = fixture();
+    f.remote.set('parent', { id: 'parent', projectId: 'list' });
+    f.remote.set('child', { id: 'child', projectId: 'list', parentId: 'parent' });
+    await f.sync();
+    const parentId = f.get('parent').id;
+    const childId = f.get('child').id;
+
+    f.deleteStatuses.set('child', 429);
+    await assert.rejects(f.moveToLocal(parentId), f.api.DidaLocalMoveError);
+    assert.deepEqual(f.deletes, [['list', 'child']]);
+    assert.equal(f.get('parent').projectId, 'project');
+    assert.equal(f.get('child').parentId, parentId);
+    const afterFailure = await f.plugin.loadReminderData();
+    assert.equal(afterFailure[parentId], undefined);
+    assert.equal(afterFailure[childId], undefined);
+
+    f.deleteStatuses.clear();
+    await f.moveToLocal(parentId);
+    assert.deepEqual(f.deletes, [['list', 'child'], ['list', 'child'], ['list', 'parent']]);
+    assert.equal((await f.plugin.loadReminderData())[childId].parentId, parentId);
+});
+
+test('远端已删除却未收到成功响应时，重新同步仍保留本地任务', async () => {
+    const f = fixture();
+    f.remote.set('task', { id: 'task', projectId: 'list', title: '滴答任务' });
+    await f.sync();
+    const { id } = f.get('task');
+    f.lostDeleteResponses.add('task');
+
+    await assert.rejects(f.moveToLocal(id), f.api.DidaLocalMoveError);
+    assert.equal(f.get('task').projectId, 'project');
+    await f.sync();
+    const reminders = await f.getReminders();
+    assert.equal(reminders[id].projectId, 'local-project');
+    assert.equal(reminders[id].customGroupId, 'local-group');
+    assert.equal(reminders[id].isSubscribed, undefined);
+});
+
+test('远端删除后订阅文件未写入时，本地任务已保留且下次同步清除旧订阅记录', async () => {
+    const f = fixture();
+    f.remote.set('task', { id: 'task', projectId: 'list', title: '滴答任务' });
+    await f.sync();
+    const { id } = f.get('task');
+    f.skipNextSubscriptionWrite();
+
+    await assert.rejects(f.moveToLocal(id), f.api.DidaLocalMoveError);
+    assert.equal(f.remote.has('task'), false);
+    assert.equal((await f.plugin.loadReminderData())[id].projectId, 'local-project');
+    await f.sync();
+    assert.equal(f.get('task'), undefined);
+    assert.equal((await f.getReminders())[id].isSubscribed, undefined);
 });
 
 test('滴答订阅项目内的任务随远端清单变动更新分组', async () => {
