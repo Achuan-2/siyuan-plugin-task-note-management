@@ -3895,8 +3895,11 @@ export class QuickReminderDialog {
                 </button>`}
             </div>
             ${this.readOnly ? '' : `<div class="quick-task-tags__picker" hidden>
-                <input type="search" class="b3-text-field" autocomplete="off" spellcheck="false"
-                    placeholder="${i18n('searchProjectTags')}" aria-label="${i18n('searchProjectTags')}">
+                <div class="quick-task-tags__search">
+                    <input type="search" class="b3-text-field" autocomplete="off" spellcheck="false"
+                        placeholder="${i18n('searchProjectTags')}" aria-label="${i18n('searchProjectTags')}">
+                    <button type="button" class="b3-button b3-button--outline quick-task-tags__close">${i18n('close')}</button>
+                </div>
                 <div class="quick-task-tags__results"></div>
             </div>`}
         `;
@@ -3904,6 +3907,7 @@ export class QuickReminderDialog {
         const add = container.querySelector<HTMLButtonElement>('.quick-task-tags__add');
         const picker = container.querySelector<HTMLElement>('.quick-task-tags__picker');
         const search = picker?.querySelector<HTMLInputElement>('input');
+        const close = picker?.querySelector<HTMLButtonElement>('.quick-task-tags__close');
         const results = picker?.querySelector<HTMLElement>('.quick-task-tags__results');
         const makeChip = (tag: typeof tags[number]) => {
             const chip = document.createElement('span');
@@ -3965,7 +3969,7 @@ export class QuickReminderDialog {
         };
         renderSelected();
 
-        if (!add || !picker || !search || !results) return;
+        if (!add || !picker || !search || !close || !results) return;
         const setPickerOpen = (open: boolean) => {
             picker.hidden = !open;
             add.setAttribute('aria-expanded', String(open));
@@ -3975,9 +3979,11 @@ export class QuickReminderDialog {
                 search.focus();
             } else {
                 results.replaceChildren();
+                add.focus();
             }
         };
         add.onclick = () => setPickerOpen(picker.hidden);
+        close.onclick = () => setPickerOpen(false);
         search.addEventListener('input', event => {
             if (!(event as InputEvent).isComposing) renderResults();
         });
@@ -3988,7 +3994,6 @@ export class QuickReminderDialog {
                 event.preventDefault();
                 event.stopPropagation();
                 setPickerOpen(false);
-                add.focus();
             } else if (event.target === search && event.key === 'Enter' && !event.ctrlKey && !event.metaKey) {
                 event.preventDefault();
                 event.stopPropagation();

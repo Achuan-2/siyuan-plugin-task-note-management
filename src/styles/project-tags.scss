@@ -63,10 +63,15 @@
         border: 1px solid var(--b3-border-color);
         border-radius: var(--b3-border-radius);
         background: var(--b3-menu-background);
+    }
+
+    &__search {
+        display: flex;
+        gap: 6px;
 
         input {
-            box-sizing: border-box;
-            width: 100%;
+            flex: 1;
+            min-width: 0;
         }
     }
 

@@ -6,7 +6,7 @@
 - 📋 项目看板
   - 在任务右键菜单的「设置标签」中增加搜索框，并限制标签列表的高度，便于查找和选择标签。
 - 📝 任务编辑
-  - 标签区仅显示任务已添加的标签，支持直接移除标签，并通过可搜索的列表添加其他标签。
+  - 标签区仅显示任务已添加的标签，支持直接移除标签，并通过可搜索、可关闭的列表添加其他标签。
 
 ---
 
@@ -16,7 +16,7 @@
 - 📋 Project boards
   - Added search and a scrollable list to the Set Tags submenu on task cards.
 - 📝 Task editing
-  - The tag field shows assigned tags with remove buttons and opens a searchable list for adding more.
+  - The tag field shows assigned tags with remove buttons and opens a searchable list with a Close button for adding more.
 
 ## v7.3.2 / 20261206
 
