@@ -17,3 +17,72 @@
         color: inherit;
     }
 }
+
+.quick-task-tags {
+    &__row,
+    &__selected:not([hidden]) {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+    }
+
+    &__selected .tn-project-tag,
+    &__results .tn-project-tag {
+        max-width: 100%;
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    &__remove {
+        display: inline-grid;
+        place-items: center;
+        flex: none;
+        width: 20px;
+        height: 22px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+
+        &:hover { background-color: var(--b3-list-hover); }
+
+        svg {
+            width: 10px;
+            height: 10px;
+            fill: currentColor;
+        }
+    }
+
+    &__picker {
+        margin-top: 6px;
+        padding: 6px;
+        border: 1px solid var(--b3-border-color);
+        border-radius: var(--b3-border-radius);
+        background: var(--b3-menu-background);
+
+        input {
+            box-sizing: border-box;
+            width: 100%;
+        }
+    }
+
+    &__results {
+        max-height: min(200px, 32vh);
+        margin-top: 4px;
+        overflow: auto;
+        overscroll-behavior: contain;
+
+        .b3-menu__item {
+            width: 100%;
+        }
+    }
+
+    &__empty {
+        padding: 6px;
+        color: var(--b3-theme-on-surface-light);
+    }
+}

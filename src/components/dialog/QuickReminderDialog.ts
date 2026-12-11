@@ -1815,11 +1815,6 @@ export class QuickReminderDialog {
             this.updateRepeatDescription();
         }
 
-        // 初始化选中的标签ID列表
-        if (this.reminder.tagIds && Array.isArray(this.reminder.tagIds)) {
-            this.selectedTagIds = [...this.reminder.tagIds];
-        }
-
         // 同步初始化选中的分类ID列表，确保表单初始化完成后可立即读取
         if (this.reminder.categoryId) {
             this.selectedCategoryIds = typeof this.reminder.categoryId === 'string'
@@ -2197,13 +2192,7 @@ export class QuickReminderDialog {
     }
 
     private getCurrentTagIds(): string[] | undefined {
-        if (!this.isFormInitializing) {
-            return this.selectedTagIds.length > 0 ? [...this.selectedTagIds] : undefined;
-        }
-        if (this.selectedTagIds.length > 0) return [...this.selectedTagIds];
-        return Array.isArray(this.reminder?.tagIds) && this.reminder.tagIds.length > 0
-            ? [...this.reminder.tagIds]
-            : undefined;
+        return this.selectedTagIds.length > 0 ? [...this.selectedTagIds] : undefined;
     }
 
     private getCurrentPriority(): string | undefined {
@@ -2989,6 +2978,7 @@ export class QuickReminderDialog {
             throw error;
         }
 
+        this.selectedTagIds = Array.isArray(this.reminder?.tagIds) ? [...this.reminder.tagIds] : [];
         this.isFormInitializing = true;
         const langTag = (window as any).siyuan?.config?.lang?.replace('_', '-') || 'en-US';
 
@@ -3256,9 +3246,7 @@ export class QuickReminderDialog {
                         </div>
                         <div class="b3-form__group" id="quickTagsGroup" style="display: none;">
                             <label class="b3-form__label">${this.renderSettingLabel('tag', i18n("setTags"))}</label>
-                            <div id="quickTagsSelector" class="tags-selector" style="display: flex; flex-wrap: wrap; gap: 6px;">
-                                <!-- 标签选择器将在这里渲染 -->
-                            </div>
+                            <div id="quickTagsSelector"></div>
                         </div>
                         <!-- 任务状态渲染 -->
                         ${this.renderStatusSelector()}
@@ -3875,83 +3863,138 @@ export class QuickReminderDialog {
     }
 
     private async renderTagsSelector() {
-        const tagsGroup = this.dialog.element.querySelector('#quickTagsGroup') as HTMLElement;
-        const tagsSelector = this.dialog.element.querySelector('#quickTagsSelector') as HTMLElement;
+        const dialog = this.dialog?.element;
+        const group = dialog?.querySelector<HTMLElement>('#quickTagsGroup');
+        const container = dialog?.querySelector<HTMLElement>('#quickTagsSelector');
+        const project = dialog?.querySelector<HTMLInputElement>('#quickProjectSelector');
+        if (!group || !container || !project) return;
 
-        if (!tagsSelector) return;
-
-        // 获取当前选中的项目ID
-        const projectSelector = this.dialog.element.querySelector('#quickProjectSelector') as HTMLInputElement;
-        const projectId = projectSelector?.value;
-
-        if (!projectId) {
-            // 没有选中项目，隐藏标签选择器
-            if (tagsGroup) tagsGroup.style.display = 'none';
-            return;
-        }
+        const projectId = project.value;
+        group.style.display = 'none';
+        container.replaceChildren();
+        if (!projectId) return;
 
         try {
-            const { ProjectManager } = await import('../dataManager/projectManager');
-            const projectManager = ProjectManager.getInstance(this.plugin);
-            const projectTags = await projectManager.getProjectTags(projectId);
-
-            if (projectTags.length === 0) {
-                // 项目没有标签，隐藏选择器
-                if (tagsGroup) tagsGroup.style.display = 'none';
-                return;
-            }
-
-            // 显示标签选择器
-            if (tagsGroup) tagsGroup.style.display = '';
-
-            // 清空并重新渲染
-            tagsSelector.innerHTML = '';
-
-            // 获取当前任务的标签ID列表
-            // 优先使用 selectedTagIds（用户当前选择），其次使用 reminder.tagIds（编辑模式的初始值）
-            const currentTagIds = this.selectedTagIds.length > 0 ? this.selectedTagIds : (this.reminder?.tagIds || []);
-
-            // 渲染每个标签
-            projectTags.forEach((tag: { id: string, name: string, color: string }) => {
-                const tagEl = document.createElement('div');
-                tagEl.className = 'tag-option tn-project-tag';
-                tagEl.setAttribute('data-tag-id', tag.id);
-
-                const isSelected = currentTagIds.includes(tag.id);
-                if (isSelected) {
-                    tagEl.classList.add('selected');
-                }
-
-                applyProjectTagColor(tagEl, tag.color);
-
-                tagEl.textContent = `#${tag.name}`;
-                tagEl.classList.add('ariaLabel'); tagEl.setAttribute('aria-label', tag.name);
-
-                // 点击切换选中状态
-                tagEl.addEventListener('click', () => {
-                    tagEl.classList.toggle('selected');
-                    const isNowSelected = tagEl.classList.contains('selected');
-
-                    // 更新 selectedTagIds
-                    if (isNowSelected) {
-                        if (!this.selectedTagIds.includes(tag.id)) {
-                            this.selectedTagIds.push(tag.id);
-                        }
-                    } else {
-                        const index = this.selectedTagIds.indexOf(tag.id);
-                        if (index > -1) {
-                            this.selectedTagIds.splice(index, 1);
-                        }
-                    }
-                });
-
-                tagsSelector.appendChild(tagEl);
-            });
-
+            const tags = await this.projectManager.getProjectTags(projectId);
+            if (this.dialog?.element !== dialog || project.value !== projectId || !tags.length) return;
+            if (this.readOnly && !tags.some(tag => this.selectedTagIds.includes(tag.id))) return;
+            this.renderTaskTagPicker(container, tags);
+            group.style.display = '';
         } catch (error) {
             console.error("Failed to load project tags:", error);
-            if (tagsGroup) tagsGroup.style.display = 'none';
         }
+    }
+
+    private renderTaskTagPicker(container: HTMLElement, tags: Array<{ id: string; name: string; color: string }>) {
+        container.innerHTML = `
+            <div class="quick-task-tags__row">
+                <div class="quick-task-tags__selected"></div>
+                ${this.readOnly ? '' : `<button type="button" class="b3-button b3-button--outline quick-task-tags__add" aria-expanded="false">
+                    <svg class="b3-button__icon" aria-hidden="true"><use href="#iconAdd"></use></svg>
+                    ${i18n('addTaskTag')}
+                </button>`}
+            </div>
+            ${this.readOnly ? '' : `<div class="quick-task-tags__picker" hidden>
+                <input type="search" class="b3-text-field" autocomplete="off" spellcheck="false"
+                    placeholder="${i18n('searchProjectTags')}" aria-label="${i18n('searchProjectTags')}">
+                <div class="quick-task-tags__results"></div>
+            </div>`}
+        `;
+        const selected = container.querySelector<HTMLElement>('.quick-task-tags__selected')!;
+        const add = container.querySelector<HTMLButtonElement>('.quick-task-tags__add');
+        const picker = container.querySelector<HTMLElement>('.quick-task-tags__picker');
+        const search = picker?.querySelector<HTMLInputElement>('input');
+        const results = picker?.querySelector<HTMLElement>('.quick-task-tags__results');
+        const makeChip = (tag: typeof tags[number]) => {
+            const chip = document.createElement('span');
+            chip.className = 'tn-project-tag';
+            applyProjectTagColor(chip, tag.color);
+            chip.textContent = `#${tag.name}`;
+            return chip;
+        };
+
+        const normalize = (name: string) => name.normalize('NFKC').toLowerCase();
+        const renderResults = () => {
+            if (!picker || picker.hidden || !search || !results) return;
+            const query = normalize(search.value).trim().replace(/^#+\s*/, '');
+            const matches = tags.filter(tag => !this.selectedTagIds.includes(tag.id) && normalize(tag.name).includes(query));
+            results.replaceChildren(...matches.map(tag => {
+                const option = document.createElement('button');
+                option.type = 'button';
+                option.className = 'b3-menu__item';
+                option.append(makeChip(tag));
+                option.onclick = () => {
+                    this.selectedTagIds.push(tag.id);
+                    search.value = '';
+                    search.focus();
+                    renderSelected();
+                    renderResults();
+                };
+                return option;
+            }));
+            if (!matches.length) {
+                const empty = document.createElement('div');
+                empty.className = 'quick-task-tags__empty';
+                empty.textContent = i18n(query ? 'noMatchingProjectTags' : 'noAvailableTaskTags');
+                results.append(empty);
+            }
+            results.scrollTop = 0;
+        };
+
+        const renderSelected = () => {
+            const activeTags = tags.filter(tag => this.selectedTagIds.includes(tag.id));
+            selected.hidden = activeTags.length === 0;
+            selected.replaceChildren(...activeTags.map(tag => {
+                const chip = makeChip(tag);
+                if (add) {
+                    const remove = document.createElement('button');
+                    remove.type = 'button';
+                    remove.className = 'quick-task-tags__remove';
+                    remove.setAttribute('aria-label', i18n('removeTaskTag', { name: tag.name }));
+                    remove.innerHTML = '<svg aria-hidden="true"><use href="#iconClose"></use></svg>';
+                    remove.onclick = () => {
+                        this.selectedTagIds = this.selectedTagIds.filter(id => id !== tag.id);
+                        add.focus();
+                        renderSelected();
+                        renderResults();
+                    };
+                    chip.append(remove);
+                }
+                return chip;
+            }));
+        };
+        renderSelected();
+
+        if (!add || !picker || !search || !results) return;
+        const setPickerOpen = (open: boolean) => {
+            picker.hidden = !open;
+            add.setAttribute('aria-expanded', String(open));
+            search.value = '';
+            if (open) {
+                renderResults();
+                search.focus();
+            } else {
+                results.replaceChildren();
+            }
+        };
+        add.onclick = () => setPickerOpen(picker.hidden);
+        search.addEventListener('input', event => {
+            if (!(event as InputEvent).isComposing) renderResults();
+        });
+        search.addEventListener('compositionend', renderResults);
+        picker.addEventListener('keydown', event => {
+            if (event.isComposing) return;
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                setPickerOpen(false);
+                add.focus();
+            } else if (event.target === search && event.key === 'Enter' && !event.ctrlKey && !event.metaKey) {
+                event.preventDefault();
+                event.stopPropagation();
+                results.querySelector<HTMLButtonElement>('button')?.click();
+            }
+        });
     }
 
     private getCurrentReminderDateRange(): { date?: string; endDate?: string } {
@@ -6723,7 +6766,6 @@ export class QuickReminderDialog {
             '.priority-option',
             '.category-option',
             '.task-status-option',
-            '.tag-option',
             '.preset-option',
             '#quickNlBtn',
             '#quickSwapStartEndTimeBtn',

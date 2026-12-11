@@ -2500,33 +2500,6 @@
     border-color: var(--b3-theme-primary);
 }
 
-// 项目标签选择器样式
-.tag-option {
-    position: relative;
-    cursor: pointer;
-    user-select: none;
-}
-
-.tag-option.selected::after {
-    content: '✓';
-    position: absolute;
-    top: -6px;
-    right: -6px;
-    width: 16px;
-    height: 16px;
-    background: var(--b3-theme-primary);
-    color: #fff;
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 10px;
-    font-weight: 700;
-    border: 2px solid white;
-    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
-    z-index: 3;
-}
-
 #manageCategoriesBtn {
     padding: 6px 8px;
     min-width: auto;

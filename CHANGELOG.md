@@ -5,6 +5,8 @@
   - 将滴答清单标签同步为订阅项目标签并显示在对应任务上，在思源为订阅任务增删标签时同步写回滴答清单，添加本地新标签时自动在滴答清单标签列表中创建。
 - 📋 项目看板
   - 在任务右键菜单的「设置标签」中增加搜索框，并限制标签列表的高度，便于查找和选择标签。
+- 📝 任务编辑
+  - 标签区仅显示任务已添加的标签，支持直接移除标签，并通过可搜索的列表添加其他标签。
 
 ---
 
@@ -13,6 +15,8 @@
   - Dida365 tags appear as project tags on the corresponding tasks. Adding or removing tags on subscribed tasks in SiYuan updates Dida365 and creates missing tags in its tag list.
 - 📋 Project boards
   - Added search and a scrollable list to the Set Tags submenu on task cards.
+- 📝 Task editing
+  - The tag field shows assigned tags with remove buttons and opens a searchable list for adding more.
 
 ## v7.3.2 / 20261206
 
