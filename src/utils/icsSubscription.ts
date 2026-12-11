@@ -20,8 +20,8 @@ import { cloneTaskData, equalTaskData } from './taskUndoPatch';
 import { carryReminderBaseline, getReminderDraftBaseline } from './reminderDraft';
 import { withSubscribedReminderTimes } from '../components/dataManager/repeatUtils';
 import {
-    didaTagKey, getDidaNamesForTagIds, getDidaTagAssignments, mergeDidaProjectTags,
-    mergeDidaTaskTagIds, normalizeDidaTagNames, type DidaProjectTag,
+    didaTagKey, getDidaTagsForTagIds, getDidaTagAssignments, mergeDidaProjectTags,
+    mergeDidaTaskTagIds, normalizeDidaTagNames, type DidaProjectTag, type DidaTag,
 } from './didaTaskTags';
 import { normalizeDidaPlacement, projectDidaTask, readDidaLocalPlacement } from './didaTaskPlacement';
 import type { DidaTransferDirection, DidaTransferMode } from '../components/dialog/DidaTaskTransferDialog';
@@ -646,15 +646,15 @@ export async function setDidaSubscriptionTaskParent(plugin: any, child: any, par
 
 async function createSubscribedDidaTask(
     plugin: any, subscription: IcsSubscription, task: any, parent: any,
-    transfer: { inheritedTags?: string[]; repeatFlag?: string } = {},
+    transfer: { inheritedTags?: DidaTag[]; repeatFlag?: string } = {},
 ) {
     const projectTags = task.tagIds?.length ? await loadDidaProjectTags(plugin, subscription.projectId) : [];
-    const names = normalizeDidaTagNames([...getDidaNamesForTagIds(projectTags, task.tagIds || []), ...(transfer.inheritedTags || [])]);
+    const tags = [...getDidaTagsForTagIds(projectTags, task.tagIds || []), ...(transfer.inheritedTags || [])];
     const { tagWriteFailed, ...created } = await createDidaTask(subscription, task, parent, plugin, {
-        tags: names, repeatFlag: transfer.repeatFlag,
+        tags, repeatFlag: transfer.repeatFlag,
     });
-    const selected = getDidaTagAssignments({}, names, projectTags);
-    const tagAssignments = names.length > 0
+    const selected = getDidaTagAssignments({}, tags.map(tag => tag.name), projectTags);
+    const tagAssignments = tags.length > 0
         ? getDidaTagAssignments({ ...task, didaTagIds: selected.didaTagIds }, created.didaTags, projectTags)
         : {};
     // The task already has a remote ID. A failed tag verification must not retry the CREATE.
@@ -682,8 +682,8 @@ function getDidaTagChanges(projectTags: DidaProjectTag[], before: string[], afte
     const oldIds = new Set(before);
     const newIds = new Set(after);
     return {
-        add: getDidaNamesForTagIds(projectTags, [...newIds].filter(id => !oldIds.has(id))),
-        remove: getDidaNamesForTagIds(projectTags, [...oldIds].filter(id => !newIds.has(id))),
+        add: getDidaTagsForTagIds(projectTags, [...newIds].filter(id => !oldIds.has(id))),
+        remove: getDidaTagsForTagIds(projectTags, [...oldIds].filter(id => !newIds.has(id))).map(tag => tag.name),
     };
 }
 
@@ -775,7 +775,7 @@ async function syncDidaTaskChanges(
     nextTasks: any,
     touchedIds: Set<string>,
     tagEdits: Set<string>,
-    localTagEdits: Map<string, { add: string[]; remove: string[] }>,
+    localTagEdits: Map<string, ReturnType<typeof getDidaTagChanges>>,
 ): Promise<{ tasks: any; refresh: boolean; completionError?: unknown; tagSyncFailed: boolean }> {
     const canEdit = isSubscriptionEditable(subscription);
     const canDelete = isSubscriptionDeletable(subscription);
@@ -874,7 +874,7 @@ async function syncDidaTaskChanges(
 
         if (rateLimited) break;
 
-        let tagChanges: { add: string[]; remove: string[] } | undefined;
+        let tagChanges: ReturnType<typeof getDidaTagChanges> | undefined;
         if (canEdit && tagEdits.has(id)) {
             const { add, remove } = localTagEdits.get(id) || getDidaTagChanges(projectTags, currentTask.tagIds || [], nextTask.tagIds || []);
             if (add.length || remove.length) tagChanges = { add, remove };
@@ -1032,7 +1032,7 @@ async function saveSubscriptionReminderTasksInternal(
     if (isCalDavSubscription(subscription)) {
         tasksToSave = await syncCalDavTaskChanges(subscription, currentTasks, tasksToSave, touchedIds);
     } else if (isDida) {
-        const localTagEdits = new Map<string, { add: string[]; remove: string[] }>();
+        const localTagEdits = new Map<string, ReturnType<typeof getDidaTagChanges>>();
         for (const [id, request] of localTagRequests) {
             const tags = await loadDidaProjectTags(plugin, request.projectId);
             localTagEdits.set(id, getDidaTagChanges(tags, request.before, request.after));
@@ -1383,7 +1383,7 @@ async function moveLocalTasksToDida(
         if (receipt && receipt.subscriptionId !== subscription.id) continue;
         try {
             const inheritedTags = move.source.projectId && move.source.tagIds?.length
-                ? getDidaNamesForTagIds(await loadDidaProjectTags(plugin, move.source.projectId), move.source.tagIds)
+                ? getDidaTagsForTagIds(await loadDidaProjectTags(plugin, move.source.projectId), move.source.tagIds)
                 : [];
             const previouslyCreated = receipt?.task?.didaTaskId &&
                 (storedByRemoteId.get(receipt.task.didaTaskId) || receipt.task);

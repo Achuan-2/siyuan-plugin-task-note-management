@@ -87,7 +87,11 @@ export function mergeDidaTaskTagIds(original: string[], requested: string[], lat
     return [...new Set([...kept, ...added])];
 }
 
-export function getDidaNamesForTagIds(projectTags: DidaProjectTag[], ids: string[]): string[] {
+export function getDidaTagsForTagIds(projectTags: DidaProjectTag[], ids: string[]): DidaTag[] {
     const selected = new Set(ids);
-    return normalizeDidaTagNames(projectTags.filter(tag => selected.has(tag.id)).map(tag => tag.didaName || tag.name));
+    return projectTags.filter(tag => selected.has(tag.id) && (tag.didaName || tag.name).trim()).map(tag => ({
+        name: tag.didaName || tag.name,
+        label: tag.name,
+        color: tag.color,
+    }));
 }

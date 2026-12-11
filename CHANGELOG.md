@@ -2,7 +2,7 @@
 
 - 🔄 滴答清单与数据同步
   - 在看板拖拽任务或编辑任务所属项目时，可在本地项目与滴答清单之间选择转为目标端任务或双向同步。双向同步任务在两个项目中显示，独立保留看板分组，改选本地项目时转移原有关联。
-  - 将滴答清单标签同步为订阅项目标签并显示在对应任务上，在思源为订阅任务增删标签时同步写回滴答清单。
+  - 将滴答清单标签同步为订阅项目标签并显示在对应任务上，在思源为订阅任务增删标签时同步写回滴答清单，添加本地新标签时自动在滴答清单标签列表中创建。
 - 📋 项目看板
   - 在任务右键菜单的「设置标签」中增加搜索框，并限制标签列表的高度，便于查找和选择标签。
 
@@ -10,7 +10,7 @@
 
 - 🔄 Dida365 and data sync
   - Choose between converting a task and keeping two-way sync when dragging it or changing its project between SiYuan and Dida365. Linked tasks appear in both projects with their own board groups, and choosing another local project moves the existing link.
-  - Dida365 tags appear as project tags on the corresponding tasks. Adding or removing tags on subscribed tasks in SiYuan also updates Dida365.
+  - Dida365 tags appear as project tags on the corresponding tasks. Adding or removing tags on subscribed tasks in SiYuan updates Dida365 and creates missing tags in its tag list.
 - 📋 Project boards
   - Added search and a scrollable list to the Set Tags submenu on task cards.
 

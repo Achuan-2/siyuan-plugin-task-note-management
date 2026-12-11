@@ -19,6 +19,7 @@ function fixture() {
     const completed = new Map();
     const completions = [];
     const writes = [];
+    const tagCreates = [];
     const deletes = [];
     const deleteStatuses = new Map();
     const lostDeleteResponses = new Set();
@@ -28,6 +29,8 @@ function fixture() {
     let localReminders = {};
     let projectData = { project: { id: 'project' }, 'local-project': { id: 'local-project' }, 'other-local': { id: 'other-local' } };
     let tagCatalog = [];
+    let rejectNextTagCreate = false;
+    let raceNextTagCreate = false;
     let ignoreTagWrites = false;
     const errors = [];
     const transfers = [];
@@ -44,7 +47,25 @@ function fixture() {
     const fetch = async (url, { method, body }) => {
         const endpoint = new URL(url).pathname.replace('/open/v1', '');
         if (endpoint === '/project') return Response.json(subscription.didaSelectedProjects);
-        if (endpoint === '/tag') return tagCatalog === null ? Response.json({}, { status: 404 }) : Response.json(tagCatalog);
+        if (endpoint === '/tag') {
+            if (tagCatalog === null) return Response.json({}, { status: 404 });
+            if (method === 'GET') return Response.json(tagCatalog);
+            assert.equal(method, 'POST');
+            const tag = JSON.parse(body);
+            assert.equal(tag.label.toLowerCase(), tag.name);
+            tagCreates.push(tag);
+            if (rejectNextTagCreate) {
+                rejectNextTagCreate = false;
+                return Response.json({}, { status: 503 });
+            }
+            assert.ok(!tagCatalog.some(entry => entry.name.toLowerCase() === tag.name));
+            tagCatalog.push(tag);
+            if (raceNextTagCreate) {
+                raceNextTagCreate = false;
+                return Response.json({}, { status: 409 });
+            }
+            return Response.json(tag);
+        }
         const listData = endpoint.match(/^\/project\/([^/]+)\/data$/);
         if (listData) {
             if (failNextProjectRead) {
@@ -203,7 +224,7 @@ function fixture() {
         saveProjectData: async value => { projectData = structuredClone(value); },
     };
     return {
-        remote, writes, deletes, deleteStatuses, lostDeleteResponses, blockUpdates, subscription, plugin, api, completions, errors, transfers,
+        remote, writes, tagCreates, deletes, deleteStatuses, lostDeleteResponses, blockUpdates, subscription, plugin, api, completions, errors, transfers,
         collectTaskDeletionIds: load('./taskTreeDeletion').collectTaskDeletionIds,
         sync: async () => assert.equal((await api.syncSubscription(plugin, subscription)).success, true),
         get: id => structuredClone(Object.values(local).find(task => task.didaTaskId === id)),
@@ -230,6 +251,8 @@ function fixture() {
         setCreatedSortOrder: value => { createdSortOrder = value; },
         ignoreNextParentUpdate: () => { ignoreNextParentUpdate = true; },
         setTagCatalog: value => { tagCatalog = value; },
+        rejectNextTagCreate: () => { rejectNextTagCreate = true; },
+        raceNextTagCreate: () => { raceNextTagCreate = true; },
         ignoreTagWrites: () => { ignoreTagWrites = true; },
         setTransferMode: value => { transferMode = value; },
     };
@@ -843,12 +866,12 @@ test('滴答任务选择双向同步后同时显示于两个项目，更换本�
     assert.equal(f.remote.size, 1);
 });
 
-test('双向同步任务的项目标签可从任一项目写回并在对应任务上更新', async () => {
+test('双向同步任务从本地项目添加新标签时先登记名称和颜色，重新添加时复用', async () => {
     const f = fixture();
     f.setTransferMode('sync');
     f.setTagCatalog([{ name: 'remote', label: '远端标签' }]);
     const projects = await f.plugin.loadProjectData();
-    projects['local-project'].tags = [{ id: 'local-tag', name: '新增标签', color: '#3498db' }];
+    projects['local-project'].tags = [{ id: 'local-tag', name: '新增标签Mix', color: '#3498db' }];
     await f.plugin.saveProjectData(projects);
     f.remote.set('task', { id: 'task', projectId: 'list', tags: ['remote'] });
     await f.sync();
@@ -859,19 +882,63 @@ test('双向同步任务的项目标签可从任一项目写回并在对应任�
     assert.equal(localBoard[id].tagIds[0], localTags.find(tag => tag.name === '远端标签').id);
     localBoard[id].tagIds.push('local-tag');
     await f.api.saveReminders(f.plugin, localBoard);
-    assert.deepEqual(f.remote.get('task').tags, ['remote', '新增标签']);
+    assert.deepEqual(f.tagCreates, [{ name: '新增标签mix', label: '新增标签Mix', color: '#3498db' }]);
+    assert.deepEqual(f.remote.get('task').tags, ['remote', '新增标签mix']);
     const sourceBoard = await f.getReminders('project');
     assert.equal(sourceBoard[id].tagIds.length, 2);
     sourceBoard[id].tagIds = [];
     await f.api.saveReminders(f.plugin, sourceBoard);
     assert.deepEqual(f.remote.get('task').tags, []);
     assert.deepEqual((await f.getReminders('local-project'))[id].tagIds, []);
+
+    const latest = await f.getReminders('local-project');
+    latest[id].tagIds = ['local-tag'];
+    await f.api.saveReminders(f.plugin, latest);
+    assert.equal(f.tagCreates.length, 1);
+    assert.deepEqual(f.remote.get('task').tags, ['新增标签mix']);
+});
+
+test('滴答新标签登记失败时保留任务原有标签，重试时可复用其他设备已登记的标签', async () => {
+    const f = fixture();
+    f.setTagCatalog([{ name: 'existing' }]);
+    f.remote.set('task', { id: 'task', projectId: 'list', tags: ['existing'] });
+    await f.sync();
+    const { id, tagIds } = f.get('task');
+    const projects = await f.plugin.loadProjectData();
+    projects.project.tags.push({ id: 'new-tag', name: '新标签', color: '#123456' });
+    await f.plugin.saveProjectData(projects);
+    const update = async title => {
+        const tasks = await f.getReminders('project');
+        tasks[id].tagIds.push('new-tag');
+        if (title) tasks[id].title = title;
+        await f.api.saveReminders(f.plugin, tasks);
+    };
+    f.rejectNextTagCreate();
+    await assert.rejects(update(), f.api.DidaTagSyncError);
+    assert.deepEqual(f.get('task').tagIds, tagIds);
+    assert.deepEqual(f.remote.get('task').tags, ['existing']);
+    assert.equal(f.writes.length, 0);
+
+    f.rejectNextTagCreate();
+    await assert.rejects(update('同时改名'), f.api.DidaTagSyncError);
+    assert.equal(f.remote.get('task').title, '同时改名');
+    assert.deepEqual(f.remote.get('task').tags, ['existing']);
+
+    f.raceNextTagCreate();
+    await update();
+    assert.deepEqual(f.remote.get('task').tags, ['existing', '新标签']);
 });
 
 test('本地任务编辑选择双向同步后只创建一个滴答任务，并保留本地看板位置', async () => {
     const f = fixture();
     f.setTransferMode('sync');
-    await f.save({ id: 'local', projectId: 'local-project', title: '原本是本地任务', customGroupId: 'local-group' });
+    const projects = await f.plugin.loadProjectData();
+    projects['local-project'].tags = [{ id: 'transfer-tag', name: 'Transfer', color: '#123456' }];
+    await f.plugin.saveProjectData(projects);
+    await f.save({
+        id: 'local', projectId: 'local-project', title: '原本是本地任务', customGroupId: 'local-group', tagIds: ['transfer-tag'],
+    });
+    assert.deepEqual(f.tagCreates, []);
     const draft = await f.getReminders();
     const mode = await f.api.confirmDidaTaskProjectChange(f.plugin, draft.local, 'project');
     draft.local.projectId = 'project';
@@ -879,6 +946,8 @@ test('本地任务编辑选择双向同步后只创建一个滴答任务，并�
     await f.api.saveReminders(f.plugin, draft, { didaTransferMode: mode });
     assert.deepEqual(f.transfers, [['toDida', true, true]]);
     assert.equal(f.remote.size, 1);
+    assert.deepEqual(f.tagCreates, [{ name: 'transfer', label: 'Transfer', color: '#123456' }]);
+    assert.deepEqual(f.remote.get('remote-1').tags, ['transfer']);
     assert.equal((await f.plugin.loadReminderData()).local, undefined);
     assert.equal((await f.getReminders('local-project')).local.customGroupId, 'local-group');
     const sourceBoard = await f.getReminders('project');

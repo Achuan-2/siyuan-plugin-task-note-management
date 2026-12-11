@@ -826,12 +826,54 @@ export async function completeDidaRepeatOccurrence(
     });
 }
 
+async function ensureDidaTaskTags(token: string, tags: DidaTag[]): Promise<string[]> {
+    if (!tags.length) return [];
+    const loadCatalog = async () => {
+        const entries = await didaRequest<DidaTag[]>(token, '/tag');
+        if (!Array.isArray(entries)) throw new Error('Invalid Dida365 tag catalog');
+        return entries;
+    };
+    const catalog = new Map((await loadCatalog()).filter(tag => typeof tag?.name === 'string')
+        .map(tag => [didaTagKey(tag.name), tag.name]));
+    const names: string[] = [];
+    for (const [name, tag] of new Map(tags.map(tag => [didaTagKey(tag.name), tag]))) {
+        let registered = catalog.get(name);
+        if (!registered) {
+            const label = tag.label && didaTagKey(tag.label) === name ? tag.label.trim() : tag.name.trim();
+            const color = typeof tag.color === 'string' ? tag.color.trim() : '';
+            const body = { name, label, ...(/^#[0-9a-f]{6}$/i.test(color) ? { color } : {}) };
+            const findRegistered = async () => (await loadCatalog())
+                .find(entry => typeof entry?.name === 'string' && didaTagKey(entry.name) === name)?.name;
+            try {
+                const created = await didaRequest<DidaTag>(token, '/tag', {
+                    method: 'POST',
+                    body,
+                    shouldRetryViaProxy: async () => {
+                        registered = await findRegistered();
+                        return !registered;
+                    },
+                });
+                if (typeof created?.name === 'string' && didaTagKey(created.name) === name) registered = created.name;
+            } catch (error) {
+                if ((error as { status?: number })?.status === 429) throw error;
+                // Another device may have created the tag, or the create response may have been lost.
+                registered = await findRegistered().catch(() => undefined);
+                if (!registered) throw error;
+            }
+            registered ??= await findRegistered();
+            if (!registered) throw new Error('Dida365 did not confirm the new tag');
+        }
+        names.push(registered);
+    }
+    return names;
+}
+
 export async function createDidaTask(
     subscription: IcsSubscription,
     task: any,
     parentTask: any,
     plugin: any,
-    transfer: { tags?: string[]; repeatFlag?: string } = {},
+    transfer: { tags?: DidaTag[]; repeatFlag?: string } = {},
 ): Promise<{
     uid: string;
     didaTaskId: string;
@@ -872,7 +914,19 @@ export async function createDidaTask(
 
     const { tags = [], repeatFlag } = transfer;
     const payload = await buildDidaTaskPayloadFields(task, plugin);
-    if (tags.length > 0) payload.tags = tags;
+    let tagNames = normalizeDidaTagNames(tags.map(tag => tag.name));
+    let tagCatalogWriteFailed = false;
+    if (tagNames.length > 0) {
+        try {
+            tagNames = await ensureDidaTaskTags(token, tags);
+        } catch (error) {
+            if ((error as { status?: number })?.status === 429) throw error;
+            // Preserve task creation and report the catalog failure even if the task accepts the names.
+            tagCatalogWriteFailed = true;
+            console.warn('Failed to register Dida365 task tags:', error);
+        }
+        payload.tags = tagNames;
+    }
     if (repeatFlag) payload.repeatFlag = repeatFlag;
     if (targetProjectId) {
         payload.projectId = targetProjectId;
@@ -894,8 +948,8 @@ export async function createDidaTask(
     }
 
     const resolvedProjectId = created.projectId || targetProjectId || listId;
-    const confirmedTags = tags.length > 0
-        ? await confirmDidaTaskTags(token, resolvedProjectId, created.id, created, tags)
+    const confirmedTags = tagNames.length > 0
+        ? await confirmDidaTaskTags(token, resolvedProjectId, created.id, created, tagNames)
         : { didaTags: normalizeDidaTagNames(created.tags) };
     if (listId === DIDA_INBOX_LIST_ID && created.projectId) {
         subscription.didaInboxProjectId = created.projectId;
@@ -921,6 +975,7 @@ export async function createDidaTask(
         didaParentTaskId: created.parentId || remoteParentId,
         didaEtag: created.etag,
         ...confirmedTags,
+        ...(tagCatalogWriteFailed ? { tagWriteFailed: true } : {}),
         sort: getLocalDidaTaskSort(created.sortOrder),
         customGroupId: getDidaGroupId(listId),
         url: `https://dida365.com/webapp/#p/${resolvedProjectId}/tasks/${created.id}`,
@@ -974,7 +1029,7 @@ export async function updateDidaTask(
     currentTask: any,
     nextTask: any,
     plugin: any,
-    tagChanges?: { add: string[]; remove: string[] },
+    tagChanges?: { add: DidaTag[]; remove: string[] },
 ): Promise<{
     didaProjectId: string;
     didaListId: string;
@@ -990,6 +1045,20 @@ export async function updateDidaTask(
 
     if (!token || !taskId || !projectId) {
         throw new Error('Missing Dida365 task metadata for update');
+    }
+
+    // Tag-only updates use the API's partial update request.
+    const updateTaskFields = !tagChanges || nextTask.didaBlockSyncPending || hasDidaRemoteTaskChanged(currentTask, nextTask);
+    let addedTags: string[] = [];
+    let tagCatalogWriteFailed = false;
+    if (tagChanges) {
+        try {
+            addedTags = await ensureDidaTaskTags(token, tagChanges.add);
+        } catch (error) {
+            if (!updateTaskFields || (error as { status?: number })?.status === 429) throw error;
+            tagCatalogWriteFailed = true;
+            console.warn('Failed to register Dida365 task tags:', error);
+        }
     }
 
     // 1. Handle cross-group move when user drags task into another Dida list group
@@ -1013,19 +1082,17 @@ export async function updateDidaTask(
     }
 
     let expectedTags: string[] | undefined;
-    if (tagChanges) {
+    if (tagChanges && !tagCatalogWriteFailed) {
         const remote = await didaRequest<DidaApiTask>(token,
             `/project/${encodeURIComponent(projectId)}/task/${encodeURIComponent(taskId)}`);
         if (!remote?.id) throw new Error('Unable to read current Dida365 task tags');
         const removed = new Set(tagChanges.remove.map(didaTagKey));
         expectedTags = normalizeDidaTagNames([
             ...normalizeDidaTagNames(remote.tags).filter(name => !removed.has(didaTagKey(name))),
-            ...tagChanges.add,
+            ...addedTags,
         ]);
     }
 
-    // Tag-only updates use the API's partial update request.
-    const updateTaskFields = !tagChanges || nextTask.didaBlockSyncPending || hasDidaRemoteTaskChanged(currentTask, nextTask);
     const payload: Record<string, any> = {
         id: taskId,
         projectId,
@@ -1063,6 +1130,7 @@ export async function updateDidaTask(
         didaListId: listId,
         didaEtag: updated?.etag || nextTask?.didaEtag,
         ...confirmedTags,
+        ...(tagCatalogWriteFailed ? { tagWriteFailed: true } : {}),
         didaNoteFields: updateTaskFields && currentTask?.didaNoteFields ? {
             content: payload.content,
             desc: payload.desc ?? currentTask.didaNoteFields.desc,
