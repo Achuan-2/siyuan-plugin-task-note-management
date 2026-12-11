@@ -3898,7 +3898,9 @@ export class QuickReminderDialog {
                 <div class="quick-task-tags__search">
                     <input type="search" class="b3-text-field" autocomplete="off" spellcheck="false"
                         placeholder="${i18n('searchProjectTags')}" aria-label="${i18n('searchProjectTags')}">
-                    <button type="button" class="b3-button b3-button--outline quick-task-tags__close">${i18n('close')}</button>
+                    <button type="button" class="b3-button b3-button--outline ariaLabel quick-task-tags__close" aria-label="${i18n('close')}">
+                        <svg class="b3-button__icon" aria-hidden="true"><use href="#iconClose"></use></svg>
+                    </button>
                 </div>
                 <div class="quick-task-tags__results"></div>
             </div>`}
