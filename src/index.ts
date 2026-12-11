@@ -6026,6 +6026,7 @@ export default class ReminderPlugin extends Plugin {
                 let targetTimeStr = parsed.time;
                 if (entry.overrides?.[datePart]) {
                     const override = entry.overrides[datePart];
+                    if (override.deleted) continue;
                     if (override.time) {
                         const timeMatch = override.time.match(/^\d{1,2}:\d{2}/);
                         if (timeMatch) {

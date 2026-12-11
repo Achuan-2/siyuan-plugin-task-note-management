@@ -149,6 +149,7 @@ export class ReminderTimeScanner {
                     // 检查 reminderTimes 提醒
                     if (reminderObj.reminderTimes && Array.isArray(reminderObj.reminderTimes)) {
                         for (const rtItem of reminderObj.reminderTimes) {
+                            if (rtItem?.overrides?.[today]?.deleted) continue;
                             const rt = typeof rtItem === 'string' ? rtItem : rtItem.time;
                             const note = typeof rtItem === 'string' ? '' : rtItem.note;
 
@@ -313,6 +314,7 @@ export class ReminderTimeScanner {
                         // reminderTimes 实例提醒
                         if (instance.reminderTimes && Array.isArray(instance.reminderTimes)) {
                             for (const rtItem of instance.reminderTimes) {
+                                if (rtItem?.overrides?.[today]?.deleted) continue;
                                 const rt = typeof rtItem === 'string' ? rtItem : rtItem.time;
 
                                 const parsed = this.extractDateAndTime(rt);

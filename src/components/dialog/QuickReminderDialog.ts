@@ -9,7 +9,8 @@ import { applyProjectTagColor } from "../../utils/projectTagColor";
 import { RepeatSettingsDialog, RepeatConfig } from "./RepeatSettingsDialog";
 import { solarToLunar } from "../../utils/lunarUtils";
 import { ProjectSelectorPopup } from "./ProjectSelectorPopup";
-import { getRepeatDescription, getDaysDifference, getReminderTaskDurationDays, generateRepeatInstances, setRepeatInstanceCompletion, getRepeatInstanceOriginalKey, getRepeatInstanceState, getInstanceField, parseReminderInstanceId } from "../dataManager/repeatUtils";
+import { getRepeatDescription, getDaysDifference, getReminderTaskDurationDays, generateRepeatInstances, setRepeatInstanceCompletion, getRepeatInstanceOriginalKey, getRepeatInstanceState, getInstanceField, parseReminderInstanceId, resolveRepeatReminderTimes } from "../dataManager/repeatUtils";
+import { addReminderSubtask, getReminderSubtaskSchedule, type TaskReminderTime } from "../../utils/taskReminderSubtask";
 import { CategoryManageDialog } from "./CategoryManageDialog";
 import { BlockBindingDialog } from "./BlockBindingDialog";
 import { SubtasksDialog } from "./SubtasksDialog";
@@ -48,6 +49,7 @@ import {
     START_DATE_ONLY_OVERDUE_TASK_KEY,
     getGlobalStartDateOnlyOverdue,
     getStartDateOnlyOverdueOverrideValue,
+    isOpenEndedStartDateTask,
     shouldTreatStartDateOnlyAsOverdue,
 } from "../../utils/startDateOverdue";
 import {
@@ -64,13 +66,9 @@ import {
     isHolidayDate,
 } from "../../utils/reminderSkipDate";
 
-type CustomReminderTimeItem = {
-    time: string;
-    endTime?: string;
-    note?: string;
+type CustomReminderTimeItem = TaskReminderTime & {
     dayOffset?: number;
     dayIndex?: number;
-    everyDay?: boolean;
 };
 
 const DEFAULT_REPEAT_CONFIG: RepeatConfig = { enabled: false, type: 'daily', interval: 1, endType: 'never' };
@@ -512,6 +510,10 @@ export class QuickReminderDialog {
     private defaultParentId?: string;
     private plugin?: any; // 插件实例
     private customTimes: CustomReminderTimeItem[] = []; // 自定义提醒时间列表
+    private reminderSubtaskConversions?: Array<{
+        entry: CustomReminderTimeItem;
+        schedule: NonNullable<ReturnType<typeof getReminderSubtaskSchedule>>;
+    }>;
     private selectedTagIds: string[] = []; // 当前选中的标签ID列表
     private isInstanceEdit: boolean = false;
     private instanceDate?: string;
@@ -4367,8 +4369,28 @@ export class QuickReminderDialog {
         }
     }
 
-    // 渲染自定义时间列表
-    // 渲染自定义时间列表
+    private getSingleReminderSubtaskSchedule(entry: CustomReminderTimeItem, date?: string, endDate?: string) {
+        const baseDate = date || endDate;
+        if (entry.everyDay) {
+            const task = { date, endDate, treatStartDateAsDeadline: this.getStartDateOnlyOverdueOverride(date, endDate) };
+            if (!baseDate || this.getRepeatCustomReminderDurationDays(date, endDate) > 1 ||
+                (!this.isInstanceEdit && isOpenEndedStartDateTask(task, this.plugin?.settings))) return null;
+            const override = entry.overrides?.[baseDate];
+            if (override?.deleted) return null;
+            if (override?.time) entry = { ...entry, time: override.time, endTime: override.endTime };
+        } else if (baseDate && this.isRepeatInstanceCustomReminderMode(date, endDate)) {
+            const [resolved] = resolveRepeatReminderTimes([entry], baseDate, endDate) || [];
+            if (!resolved) return null;
+            entry = resolved;
+        }
+        return getReminderSubtaskSchedule(entry, baseDate);
+    }
+
+    private canConvertReminderTimes(): boolean {
+        return !this.readOnly && !this.skipSave && !this.reminder?.isSubscribed && this.mode !== 'batch_edit' &&
+            (!this.repeatConfig?.enabled || this.isInstanceEdit);
+    }
+
     private renderCustomTimeList() {
         const container = this.dialog.element.querySelector('#quickCustomTimeList') as HTMLElement;
         if (!container) return;
@@ -4535,6 +4557,27 @@ export class QuickReminderDialog {
             removeBtn.classList.add('ariaLabel'); removeBtn.setAttribute('aria-label', i18n("remove"));
             removeBtn.innerHTML = '<svg class="b3-button__icon" style="width: 14px; height: 14px;"><use xlink:href="#iconTrashcan"></use></svg>';
 
+            const convertBtn = document.createElement('button');
+            if (this.canConvertReminderTimes() && this.getSingleReminderSubtaskSchedule(normalizedItem, date, endDate)) {
+                convertBtn.type = 'button';
+                convertBtn.className = 'b3-button b3-button--outline ariaLabel';
+                convertBtn.style.cssText = removeBtn.style.cssText;
+                convertBtn.setAttribute('aria-label', i18n('convertReminderTimeToSubtask'));
+                convertBtn.innerHTML = '<svg class="b3-button__icon" style="width: 14px; height: 14px;"><use xlink:href="#iconAdd"></use></svg>';
+                convertBtn.addEventListener('click', () => {
+                    if (this.isSaving || this.isFormInitializing || !this.canConvertReminderTimes()) return;
+                    const entry = this.customTimes[index];
+                    const schedule = this.getSingleReminderSubtaskSchedule(entry, date, endDate);
+                    if (!schedule || !timeInput.value) {
+                        showMessage(i18n('operationFailed'));
+                        return;
+                    }
+                    (this.reminderSubtaskConversions ??= []).push({ entry, schedule });
+                    this.customTimes.splice(index, 1);
+                    this.renderCustomTimeList();
+                });
+            }
+
             // 绑定事件：更新模型并避免空时间项
             timeInput.addEventListener('change', () => {
                 const v = timeInput.value?.trim();
@@ -4553,7 +4596,8 @@ export class QuickReminderDialog {
             });
 
             // 仅在失焦后排序，避免编辑过程中列表跳动
-            timeInput.addEventListener('blur', () => {
+            timeInput.addEventListener('blur', (event) => {
+                if (event.relatedTarget === convertBtn) return;
                 const v = timeInput.value?.trim();
                 if (!v) {
                     // 如果时间被清空，则移除该项
@@ -4586,7 +4630,8 @@ export class QuickReminderDialog {
                 );
             });
 
-            endTimeInput.addEventListener('blur', () => {
+            endTimeInput.addEventListener('blur', (event) => {
+                if (event.relatedTarget === convertBtn) return;
                 if (!timeInput.value?.trim()) {
                     this.customTimes.splice(index, 1);
                     this.renderCustomTimeList();
@@ -4648,10 +4693,32 @@ export class QuickReminderDialog {
             timeGroup.appendChild(endWrapper);
             timeGroup.appendChild(noteInput);
             row.appendChild(timeGroup);
+            if (convertBtn.type === 'button') row.appendChild(convertBtn);
             row.appendChild(removeBtn);
 
             container.appendChild(row);
         });
+
+        for (const conversion of this.reminderSubtaskConversions ?? []) {
+            const row = document.createElement('div');
+            row.className = 'fn__flex';
+            row.style.cssText = 'align-items: center; gap: 8px;';
+            const { title, date, time } = conversion.schedule;
+            const text = document.createElement('span');
+            text.textContent = `${i18n('reminderTimeSubtaskPending')} · ${[title, date, time].filter(Boolean).join(' ')}`;
+            const undo = document.createElement('button');
+            undo.type = 'button';
+            undo.className = 'b3-button b3-button--text ariaLabel';
+            undo.setAttribute('aria-label', i18n('undoTaskAction'));
+            undo.innerHTML = '<svg class="b3-button__icon"><use xlink:href="#iconUndo"></use></svg>';
+            undo.addEventListener('click', () => {
+                if (this.isSaving) return;
+                this.reminderSubtaskConversions = this.reminderSubtaskConversions?.filter(item => item !== conversion);
+                this.addCustomTime(conversion.entry);
+            });
+            row.append(text, undo);
+            container.appendChild(row);
+        }
     }
 
     // 添加自定义时间
@@ -4948,6 +5015,7 @@ export class QuickReminderDialog {
         const startDateOnlyOverdueCheckbox = this.dialog.element.querySelector('#quickStartDateOnlyOverdue') as HTMLInputElement;
         startDateOnlyOverdueCheckbox?.addEventListener('change', () => {
             this.updateReminderSkipDateControls();
+            this.renderCustomTimeList();
         });
 
         const skipWeekendModeSelect = this.dialog.element.querySelector('#quickReminderSkipWeekendMode') as HTMLSelectElement;
@@ -7175,6 +7243,13 @@ export class QuickReminderDialog {
                 return;
             }
 
+            const conversions = this.reminderSubtaskConversions ?? [];
+            if (conversions.length > 0 && (this.reminder?.isSubscribed ||
+                (projectId && await getEditableSubscriptionByProjectId(this.plugin, projectId)))) {
+                showMessage(i18n('reminderTimeSubtaskLocalOnly'));
+                return;
+            }
+
             const isDidaTaskEdit = this.mode === 'edit' && this.reminder?.subscriptionType === 'dida' &&
                 !(this.isInstanceEdit && this.reminder.isInstance);
             const reminderData: any = isDidaTaskEdit
@@ -7230,7 +7305,8 @@ export class QuickReminderDialog {
                         completed: kanbanStatus === 'completed',
                         completedTime: kanbanStatus === 'completed' ? this.getCompletedTimeInputValue() : undefined,
                         // 提醒时间相关字段
-                        reminderTimes: this.customTimes.length > 0 ? [...this.customTimes] : undefined,
+                        reminderTimes: this.customTimes.length > 0 || conversions.length > 0
+                            ? [...this.customTimes] : undefined,
                         estimatedPomodoroDuration: estimatedPomodoroDuration,
                         customProgress: customProgress,
                         pinned: pinned
@@ -7261,7 +7337,7 @@ export class QuickReminderDialog {
                     this.applyReminderSkipDateOverrides(instanceModification);
 
                     // 调用实例修改保存方法
-                    await this.saveInstanceModification({
+                    const convertedSubtasks = await this.saveInstanceModification({
                         originalId: this.reminder.originalId,
                         instanceDate: this.reminder.instanceDate,
                         ...instanceModification
@@ -7271,6 +7347,10 @@ export class QuickReminderDialog {
 
                     this.onSaved?.(optimisticReminder);
                     this.destroyDialog();
+                    if (convertedSubtasks.length > 0) {
+                        await Promise.allSettled([reminderData[this.reminder.originalId], ...convertedSubtasks]
+                            .map(task => this.plugin.updateMobileNotification(task)));
+                    }
                     const oldBlockId = this.reminder.blockId;
                     const newBlockId = inputId || null;
                     const blockIdsToRefresh = Array.from(new Set([oldBlockId, newBlockId].filter(Boolean)));
@@ -7629,9 +7709,12 @@ export class QuickReminderDialog {
                     delete child.tagIds;
                 }
             }
-            const targetWritableSub = !reminder.isSubscribed && reminder.projectId
+            const targetWritableSub = conversions.length === 0 && !reminder.isSubscribed && reminder.projectId
                 ? await getEditableSubscriptionByProjectId(this.plugin, reminder.projectId)
                 : null;
+            if (conversions.length > 0) delete reminder.customReminderTime;
+            const convertedSubtasks = conversions.map(({ schedule }) =>
+                addReminderSubtask(reminderData, reminder, reminderId, schedule));
             if (reminder.isSubscribed || targetWritableSub || didaTransferMode) {
                 await saveReminders(this.plugin, reminderData, { didaTransferMode });
                 reminder = reminderData[reminderId];
@@ -7654,6 +7737,7 @@ export class QuickReminderDialog {
             } catch (e) {
                 console.warn("Failed to set mobile notification:", e);
             }
+            await Promise.allSettled(convertedSubtasks.map(task => this.plugin.updateMobileNotification(task)));
 
             // 派生属性在落盘后更新，不再用旧任务快照进行第二次整表保存。
             for (const blockId of boundBlocksToRefresh) {
@@ -7847,7 +7931,12 @@ export class QuickReminderDialog {
                 });
             }
 
+            const parent = { ...originalTask, ...updatedState };
+            const parentId = `${originalId}_${instanceDate}`;
+            const convertedSubtasks = (this.reminderSubtaskConversions ?? []).map(({ schedule }) =>
+                addReminderSubtask(reminderData, parent, parentId, schedule));
             await this.plugin.saveReminderData(reminderData);
+            return convertedSubtasks;
 
         } catch (error) {
             console.error("Failed to save instance changes:", error);

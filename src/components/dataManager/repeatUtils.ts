@@ -66,6 +66,7 @@ export interface ReminderTimeConfig {
     dayOffset?: number;
     dayIndex?: number;
     everyDay?: boolean;
+    overrides?: Record<string, { time?: string; endTime?: string; deleted?: boolean }>;
 }
 
 /** Merge remote reminder times for scheduling without making them editable local entries. */
@@ -370,6 +371,7 @@ export function resolveRepeatReminderTimes(
                 for (let i = 0; i < durationDays; i++) {
                     const customDate = addDaysToDate(instanceDate, i);
                     const override = item.overrides?.[customDate];
+                    if (override?.deleted) continue;
                     const activeTime = override ? override.time : item.time;
                     const activeEndTime = override ? override.endTime : item.endTime;
                     const resolvedTime = resolveEntryDateTime(activeTime, item, customDate);
@@ -384,6 +386,7 @@ export function resolveRepeatReminderTimes(
                     }
                 }
             } else {
+                if (item.everyDay && item.overrides?.[instanceDate]?.deleted) return;
                 const resolvedTime = resolveEntryDateTime(item.time, item);
                 if (resolvedTime) {
                     resolved.push({

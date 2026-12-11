@@ -3,6 +3,7 @@ import { renderTaskMetadataIcon, setTaskMetadataText } from "../render/taskMetad
 import { renderTaskTitleContent } from '../render/taskTitleContent';
 import { saveExcludedTaskInstance } from "../../utils/taskInstanceActions";
 import { TaskActionUndo } from "../../utils/taskActionUndo";
+import { addReminderSubtask, getReminderSubtaskSchedule, type TaskReminderTime } from "../../utils/taskReminderSubtask";
 import { Calendar, formatDate, formatRange } from '@fullcalendar/core';
 import { getDragHandleIcon } from "../../utils/dragHandleIcon";
 import { CalendarEventReconciler } from '../../utils/calendarEventReconciler';
@@ -114,6 +115,7 @@ export class CalendarView {
     private showHiddenTasks: boolean = false; // 是否显示不在日历视图显示的任务
     private showEventCheckbox: boolean = true; // 是否显示日历事件前的复选框
     private showReminderTime: boolean = true; // 是否显示任务提醒时间
+    private reminderConversionsInProgress = new Set<string>();
     private alwaysShowHabitReminderTime: boolean = false; // 是否始终显示习惯提醒时间
     private showHabitCheckInTime: boolean = false; // 是否显示习惯打卡时间
     private showCompletedTaskTime: boolean = true; // 是否显示任务完成时间（总开关）
@@ -3468,6 +3470,70 @@ export class CalendarView {
         return Number.parseInt(matched[1], 10);
     }
 
+    private async convertReminderTimeEvent(event: any): Promise<void> {
+        const props = event.extendedProps;
+        const parentId = props.originalId;
+        if (!parentId || !event.start || props.isSubscribed || this.reminderConversionsInProgress.has(parentId)) return;
+        this.reminderConversionsInProgress.add(parentId);
+        try {
+            const data = await this.plugin.loadReminderData(true);
+            const parent = data[parentId];
+            const instanceDate = props.isRepeated ? parseReminderInstanceId(props.sourceEventId)?.instanceDate : undefined;
+            const state = instanceDate ? getRepeatInstanceState(parent, instanceDate) : undefined;
+            const times = getInstanceField(state, 'reminderTimes', parent?.reminderTimes);
+            const index = this.getReminderTimeEventIndex(event);
+            const legacy = props.legacyReminderTime;
+            const entry = legacy ? parent?.customReminderTime : times?.[index];
+            if (!parent || parent.isSubscribed || Boolean(parent.repeat?.enabled) !== Boolean(props.isRepeated) ||
+                (props.isRepeated && (!instanceDate || state?.deleted || state?.date === null || parent.repeat?.excludeDates?.includes(instanceDate))) ||
+                !entry || JSON.stringify([times, parent.customReminderTime]) !== props.reminderTimeSource) {
+                showMessage(i18n('taskSaveConflict'));
+                return;
+            }
+
+            const { dateStr, timeStr } = getLocalDateTime(event.start);
+            const schedule = getReminderSubtaskSchedule({
+                time: timeStr,
+                endTime: props.reminderEndAt,
+                note: props.reminderTimeNote
+            }, dateStr);
+            if (!schedule) {
+                showMessage(i18n('operationFailed'));
+                return;
+            }
+
+            const undo = new TaskActionUndo(this.plugin, data);
+            const remaining = Array.isArray(times) ? [...times] : [];
+            if (typeof entry === 'object' && entry.everyDay) {
+                remaining[index] = { ...entry, overrides: { ...entry.overrides, [dateStr]: { deleted: true } } };
+            } else if (!legacy) {
+                remaining.splice(index, 1);
+            }
+            if (instanceDate) {
+                patchRepeatInstanceState(parent, instanceDate, { reminderTimes: remaining });
+            } else {
+                parent.reminderTimes = remaining.length > 0 ? remaining : undefined;
+                if (legacy || remaining.length === 0) delete parent.customReminderTime;
+            }
+
+            const effectiveParent = { ...parent, ...state };
+            const child = addReminderSubtask(data, effectiveParent, props.isRepeated ? props.sourceEventId : parentId, schedule);
+            await undo.save(data);
+            undo.show(i18n('reminderTimeConvertedToSubtask'));
+            window.dispatchEvent(new CustomEvent('reminderUpdated', { detail: { source: 'calendar' } }));
+            await Promise.allSettled([
+                this.refreshEvents(),
+                this.plugin.updateMobileNotification(parent),
+                this.plugin.updateMobileNotification(child)
+            ]);
+        } catch (error) {
+            console.error('Failed to convert reminder time to subtask:', error);
+            showMessage(i18n('operationFailed'));
+        } finally {
+            this.reminderConversionsInProgress.delete(parentId);
+        }
+    }
+
     private serializeHabitReminderTimeEntries(entries: Array<{ time: string; endTime?: string; note?: string }>): Array<string | { time: string; endTime?: string; note?: string }> {
         return entries
             .filter((item) => item && typeof item.time === 'string' && item.time.trim())
@@ -4631,6 +4697,13 @@ export class CalendarView {
 
         // 添加创建子任务选项 (订阅任务不允许创建子任务)
         if (!calendarEvent.extendedProps.isSubscribed) {
+            if (originalEventType === 'reminderTime') {
+                menu.addItem({
+                    icon: 'iconAdd',
+                    label: i18n('convertReminderTimeToSubtask'),
+                    click: () => { void this.convertReminderTimeEvent(rawCalendarEvent); }
+                });
+            }
             menu.addItem({
                 icon: "iconAdd",
                 label: i18n("createSubtask"),
@@ -9013,7 +9086,7 @@ export class CalendarView {
                         // 事件 id 应使用原始实例键，以便后续的拖拽/保存逻辑能够基于原始实例键进行修改，避免产生重复的实例状态条目
                         const uniqueInstanceId = `${reminder.id}_${originalKey}`;
                         this.addEventToList(events, instanceReminder, uniqueInstanceId, true, instance.originalId);
-                        this.addReminderTimeEventsToList(events, instanceReminder, uniqueInstanceId, true, instance.originalId);
+                        this.addReminderTimeEventsToList(events, instanceReminder, uniqueInstanceId, true, reminder);
                     }
 
                     // 处理被移动到当前视图范围内但原始日期不在范围内的实例
@@ -9113,7 +9186,7 @@ export class CalendarView {
 
                             const uniqueInstanceId = `${reminder.id}_${originalDateKey}`;
                             this.addEventToList(events, instanceReminder, uniqueInstanceId, true, reminder.id);
-                            this.addReminderTimeEventsToList(events, instanceReminder, uniqueInstanceId, true, reminder.id);
+                            this.addReminderTimeEventsToList(events, instanceReminder, uniqueInstanceId, true, reminder);
                         }
                     }
                 }
@@ -10128,35 +10201,6 @@ export class CalendarView {
         return colors;
     }
 
-    private getReminderTimeEntries(reminder: any): Array<{ time: string; endTime?: string; note?: string; everyDay?: boolean; overrides?: any }> {
-        const entries: Array<{ time: string; endTime?: string; note?: string; everyDay?: boolean; overrides?: any }> = [];
-
-        if (Array.isArray(reminder?.reminderTimes)) {
-            reminder.reminderTimes.forEach((item: any) => {
-                if (typeof item === 'string' && item.trim()) {
-                    entries.push({ time: item.trim() });
-                    return;
-                }
-
-                if (item && typeof item.time === 'string' && item.time.trim()) {
-                    entries.push({
-                        time: item.time.trim(),
-                        endTime: typeof item.endTime === 'string' ? item.endTime.trim() : undefined,
-                        note: typeof item.note === 'string' ? item.note : undefined,
-                        everyDay: !!item.everyDay,
-                        overrides: item.overrides
-                    });
-                }
-            });
-        }
-
-        if (entries.length === 0 && typeof reminder?.customReminderTime === 'string' && reminder.customReminderTime.trim()) {
-            entries.push({ time: reminder.customReminderTime.trim() });
-        }
-
-        return entries;
-    }
-
     private parseReminderTimeToDateTime(reminderTimeStr: string, fallbackDate?: string): { date: string; time: string } | null {
         if (!reminderTimeStr) return null;
 
@@ -10200,18 +10244,38 @@ export class CalendarView {
         reminder: any,
         sourceEventId: string,
         isRepeated: boolean,
-        originalId?: string
+        series?: any
     ) {
         if (!this.showReminderTime) return;
         const allowAbandonedDisplay = !!(reminder && reminder._allowAbandonedDisplay);
         if (this.isAbandonedReminder(reminder) && !allowAbandonedDisplay) return;
 
-        const reminderEntries = this.getReminderTimeEntries(reminder);
+        const instanceDate = series ? parseReminderInstanceId(sourceEventId)?.instanceDate : undefined;
+        const instanceState = instanceDate ? getRepeatInstanceState(series, instanceDate) : undefined;
+        const parent = series || reminder;
+        const times = getInstanceField(instanceState, 'reminderTimes', parent.reminderTimes);
+        const reminderTimeSource = JSON.stringify([times, parent.customReminderTime]);
+        const reminderEntries: Array<{ entry: TaskReminderTime; index: number; legacy?: boolean }> = [];
+        if (Array.isArray(times)) {
+            times.forEach((item, index) => {
+                let entry = typeof item === 'string' ? { time: item } : item;
+                if (typeof entry?.time !== 'string' || !entry.time.trim()) return;
+                if (series && !instanceState?.preservedFromSeriesEdit && !entry.everyDay) {
+                    [entry] = resolveRepeatReminderTimes([entry], reminder.date, reminder.endDate, series.date, series.endDate) || [];
+                    if (!entry) return;
+                }
+                reminderEntries.push({ entry, index });
+            });
+        }
+        if (!reminderEntries.length && !Array.isArray(instanceState?.reminderTimes) &&
+            typeof parent.customReminderTime === 'string' && parent.customReminderTime.trim()) {
+            reminderEntries.push({ entry: { time: parent.customReminderTime.trim() }, index: 0, legacy: true });
+        }
         if (!reminderEntries.length) return;
 
         const fallbackDate = reminder.date || reminder.endDate;
-        const hasEveryDay = reminderEntries.some(e => e.everyDay);
-        const hasExplicitDateInEntries = reminderEntries.some(e => e.time.includes('T'));
+        const hasEveryDay = reminderEntries.some(({ entry }) => entry.everyDay);
+        const hasExplicitDateInEntries = reminderEntries.some(({ entry }) => entry.time.includes('T'));
         if (!fallbackDate && !hasEveryDay && !hasExplicitDateInEntries) return;
 
         const isCrossDay = !!(reminder.date && reminder.endDate && reminder.endDate > reminder.date);
@@ -10219,10 +10283,10 @@ export class CalendarView {
         const priority = reminder.priority || 'none';
         const baseTitle = reminder.title || i18n("unnamedNote");
 
-        reminderEntries.forEach((entry, index) => {
+        reminderEntries.forEach(({ entry, index, legacy }) => {
             // everyDay 项：为日期范围内（或至任务完成、至视图结束）每一天生成事件
             if (entry.everyDay) {
-                const timeOnly = entry.time.includes('T') ? entry.time.split('T')[1]?.split(':').slice(0, 2).join(':') || entry.time : entry.time;
+                const timeOnly = entry.time.trim().replace(/^\d{4}-\d{2}-\d{2}[T ]/, '');
                 const timeMatch = timeOnly.match(/^\d{1,2}:\d{2}/);
                 if (!timeMatch) return;
                 const normalizedTime = timeMatch[0].padStart(5, '0');
@@ -10239,7 +10303,7 @@ export class CalendarView {
 
                 // Dateless tasks OR open-ended start-date tasks (start date set, no end date, treatStartDateOnlyAsOverdue is false):
                 // everyDay reminder time continues until completed or activeEnd
-                if (!hasExplicitTaskDate || isOpenEndedStartTask) {
+                if (!hasExplicitTaskDate || (!isRepeated && isOpenEndedStartTask)) {
                     if (reminder.completed) {
                         endStr = reminder.completedTime ? reminder.completedTime.substring(0, 10) : (startStr || todayStr);
                         if (startStr > endStr) {
@@ -10324,6 +10388,8 @@ export class CalendarView {
                             type: 'reminderTime',
                             eventTitle: baseTitle,
                             sourceEventId: sourceEventId,
+                            reminderTimeSource,
+                            legacyReminderTime: legacy,
                             reminderAt: activeTime,
                             reminderEndAt: activeEndTime,
                             isExpiredReminderTime: isExpired,
@@ -10351,7 +10417,7 @@ export class CalendarView {
                             parentId: reminder.parentId || null,
                             parentTitle: reminder.parentTitle || null,
                             isRepeated: isRepeated,
-                            originalId: originalId || reminder.id,
+                            originalId: parent.id,
                             repeat: reminder.repeat,
                             isSubscribed: reminder.isSubscribed || false,
                             subscriptionId: reminder.subscriptionId,
@@ -10414,6 +10480,8 @@ export class CalendarView {
                     type: 'reminderTime',
                     eventTitle: baseTitle,
                     sourceEventId: sourceEventId,
+                    reminderTimeSource,
+                    legacyReminderTime: legacy,
                     reminderAt: entry.time,
                     reminderEndAt: entry.endTime,
                     isExpiredReminderTime,
@@ -10441,7 +10509,7 @@ export class CalendarView {
                     parentId: reminder.parentId || null,
                     parentTitle: reminder.parentTitle || null,
                     isRepeated: isRepeated,
-                    originalId: originalId || reminder.id,
+                    originalId: parent.id,
                     repeat: reminder.repeat,
                     isSubscribed: reminder.isSubscribed || false,
                     subscriptionId: reminder.subscriptionId,
