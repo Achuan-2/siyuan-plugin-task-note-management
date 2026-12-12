@@ -4613,7 +4613,7 @@ export class QuickReminderDialog {
                 convertBtn.className = 'b3-button b3-button--outline ariaLabel';
                 convertBtn.style.cssText = removeBtn.style.cssText;
                 convertBtn.setAttribute('aria-label', i18n('convertReminderTimeToSubtask'));
-                convertBtn.innerHTML = '<svg class="b3-button__icon" style="width: 14px; height: 14px;"><use xlink:href="#iconAdd"></use></svg>';
+                convertBtn.innerHTML = '<svg class="b3-button__icon" style="width: 14px; height: 14px;"><use xlink:href="#iconTNConvert"></use></svg>';
                 convertBtn.addEventListener('click', () => {
                     if (this.isSaving || this.isFormInitializing || !this.canConvertReminderTimes()) return;
                     const entry = this.customTimes[index];

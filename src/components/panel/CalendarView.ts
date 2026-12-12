@@ -4699,7 +4699,7 @@ export class CalendarView {
         if (!calendarEvent.extendedProps.isSubscribed) {
             if (originalEventType === 'reminderTime') {
                 menu.addItem({
-                    icon: 'iconAdd',
+                    icon: 'iconTNConvert',
                     label: i18n('convertReminderTimeToSubtask'),
                     click: () => { void this.convertReminderTimeEvent(rawCalendarEvent); }
                 });

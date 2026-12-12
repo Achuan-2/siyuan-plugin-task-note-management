@@ -27,6 +27,9 @@ export function registerCustomIcons(plugin: Plugin) {
                 <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
             </g>
         </symbol>
+        <symbol id="iconTNConvert" viewBox="0 0 24 24">
+            <path d="M3 7h18m-4-4 4 4-4 4M21 17H3m4-4-4 4 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </symbol>
         <symbol id="iconTNMerge" viewBox="0 0 24 24">
             <g transform="rotate(90 12 12)" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="m8 6 4-4 4 4"/>
