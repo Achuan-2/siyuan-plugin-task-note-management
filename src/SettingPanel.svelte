@@ -1607,6 +1607,16 @@
                             },
                         },
                         {
+                            key: 'pomodoroDockRestoreEvent',
+                            value: settings.pomodoroDockRestoreEvent || 'click',
+                            type: 'select',
+                            title: i18n('pomodoroDockRestoreEvent'),
+                            options: {
+                                click: i18n('pomodoroDockSingleClick'),
+                                dblclick: i18n('pomodoroDockDoubleClick'),
+                            },
+                        },
+                        {
                             key: 'pomodoroMiniWindowStyle',
                             value: settings.pomodoroMiniWindowStyle || 'ring',
                             type: 'select',

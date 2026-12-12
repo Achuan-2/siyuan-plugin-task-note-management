@@ -8978,13 +8978,15 @@ export class PomodoroTimer {
         container.appendChild(track);
         container.appendChild(fill);
 
-        // 点击整个区域恢复正常
-        container.addEventListener('click', (e) => {
+        const handleRestore = (e: MouseEvent) => {
             e.preventDefault();
             e.stopPropagation();
-            console.log('[PomodoroTimer] Docked progress bar clicked, restoring window');
-            this.exitDOMWindowDock();
-        });
+            if (e.type === (this.settings.pomodoroDockRestoreEvent || 'click')) {
+                this.exitDOMWindowDock();
+            }
+        };
+        container.addEventListener('click', handleRestore);
+        container.addEventListener('dblclick', handleRestore);
 
         // 悬停效果
         container.addEventListener('mouseenter', () => {
@@ -11163,7 +11165,7 @@ document.body.classList.remove('docked-mode');
         </div>
     </div>
     <div class="pomodoro-content">
-        <div class="progress-bar-container" onclick="restoreFromDocked()">
+        <div class="progress-bar-container" onclick="restoreFromDocked(event)" ondblclick="restoreFromDocked(event)">
             <div class="progress-bar-fill" id="dockedProgressBar"></div>
         </div>
         <div class="pomodoro-focus-target">
@@ -11289,6 +11291,7 @@ document.body.classList.remove('docked-mode');
                 longBreakDuration: this.settings.longBreakDuration,
                 dailyFocusGoal: dailyFocusGoal,
                 pomodoroDockPosition: this.settings.pomodoroDockPosition || 'top',
+                pomodoroDockRestoreEvent: this.settings.pomodoroDockRestoreEvent || 'click',
                 pomodoroMiniWindowStyle: this.getMiniWindowStyle()
             })};
         let syncTimerStatePending = false;
@@ -11627,7 +11630,8 @@ document.body.classList.remove('docked-mode');
             ipcRenderer.send('${controlChannel}', 'toggleDock');
         }
         
-        function restoreFromDocked() {
+        function restoreFromDocked(event) {
+            if (event.type !== settings.pomodoroDockRestoreEvent) return;
             ipcRenderer.send('${controlChannel}', 'restoreFromDocked');
         }
         
@@ -12173,6 +12177,7 @@ document.body.classList.remove('docked-mode');
                 longBreakDuration: this.settings.longBreakDuration,
                 dailyFocusGoal: (this.settings.dailyFocusGoal || 0),
                 pomodoroDockPosition: this.settings.pomodoroDockPosition || 'top',
+                pomodoroDockRestoreEvent: this.settings.pomodoroDockRestoreEvent || 'click',
                 pomodoroMiniWindowStyle: this.getMiniWindowStyle()
             };
 

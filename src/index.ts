@@ -326,6 +326,7 @@ export const DEFAULT_SETTINGS = {
     pomodoroCompletionNotePopup: false, // 番茄钟完成后弹出备注记录窗口
     pomodoroDefaultWindowMode: 'full', // 独立窗口默认模式 'full' | 'mini' | 'docked'
     pomodoroDockPosition: 'right', // 新增：番茄钟吸附位置 'right' | 'left' | 'top'
+    pomodoroDockRestoreEvent: 'click',
     pomodoroMiniWindowStyle: 'horizontal', // mini窗口样式 'ring' | 'horizontal' | 'minimal'
     reminderSystemNotification: true, // 新增：事件到期提醒系统弹窗
     reminderSkipWeekendMode: 'none', // 任务提醒跳过周末模式：none | saturdaySunday | saturday | sunday
@@ -1886,7 +1887,7 @@ export default class ReminderPlugin extends Plugin {
                     const corePomodoroFields = [
                         'workDuration', 'breakDuration', 'longBreakDuration', 'longBreakInterval', 'autoMode',
                         'workVolume', 'breakVolume', 'longBreakVolume',
-                        'dailyFocusGoal', 'pomodoroMiniWindowStyle',
+                        'dailyFocusGoal', 'pomodoroMiniWindowStyle', 'pomodoroDockRestoreEvent',
                         'pomodoroCompletionNotePopup', 'pomodoroEndSoundLoop'
                     ];
                     const randomRestEnabledChanged = String(prev.randomRestEnabled) !== String(next.randomRestEnabled);
@@ -2454,6 +2455,7 @@ export default class ReminderPlugin extends Plugin {
             pomodoroCompletionNotePopup: settings.pomodoroCompletionNotePopup === true,
             pomodoroDefaultWindowMode: settings.pomodoroDefaultWindowMode || 'full',
             pomodoroDockPosition: settings.pomodoroDockPosition || 'top',
+            pomodoroDockRestoreEvent: settings.pomodoroDockRestoreEvent === 'dblclick' ? 'dblclick' : 'click',
             pomodoroMiniWindowStyle: settings.pomodoroMiniWindowStyle || 'ring'
         };
     }

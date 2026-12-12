@@ -13,7 +13,7 @@ const timerClass = ast.statements.find(node => ts.isClassDeclaration(node) && no
 const names = ['showNativeSwitchMenuPopup', 'getWindowStyleOptions', 'openPomodoroSettings', 'callMethod', 'toggleFullscreen',
     'setBrowserWindowFullscreen', 'setupBrowserWindowFullscreen', 'exitFullscreen', 'getMiniWindowStyle',
     'getCurrentState', 'updateBrowserWindowContent', 'formatTime',
-    'toggleBrowserWindowMiniMode', 'toggleBrowserWindowDock',
+    'toggleBrowserWindowMiniMode', 'toggleBrowserWindowDock', 'createDockedProgressBar', 'updateBrowserWindowDisplay',
     'toggleRandomRest', 'persistRandomRestEnabled', 'applyRestSettings', 'ensureRandomRestAudioInitialized', 'startRandomRestTimer',
     'stopRandomRestTimer', 'calculateNextRandomRestTime', 'checkRandomRestTrigger', 'isBreakPopupEnabled', 'closeRestPopup',
     'updateSwitchMenuContent', 'updateRandomRestToggleButton', 'updateSettings', 'shouldUseGlobalPomodoroWindow'];
@@ -152,6 +152,46 @@ function fixture({ isCountUp = false, isWorkPhase = true, minimized = false, fai
         }
     };
 }
+
+test('Dock 默认单击恢复，改为双击后两次 click 均不恢复，只有 dblclick 恢复', () => {
+    const { timer, Timer, owner, rendererScripts } = fixture();
+    const restores = [];
+    const renderer = {
+        window: { updateLocalState: (_, settings) => { renderer.settings = settings; } },
+        ipcRenderer: { send: (_, action) => restores.push(action) }
+    };
+    vm.runInNewContext(source.slice(source.indexOf('        function restoreFromDocked(event)'),
+        source.indexOf('        // --- Independent Timer Logic ---')), renderer);
+    const sync = () => {
+        Timer.prototype.updateBrowserWindowDisplay.call(timer, owner);
+        vm.runInNewContext(rendererScripts.at(-1), renderer);
+    };
+    let bar;
+    const document = { createElement: () => Object.assign(new EventTarget(), { style: {}, appendChild() {} }) };
+    const DomTimer = new Function('document', hostCode + '; return PomodoroTimer;')(document);
+    const dom = Object.assign(new DomTimer(), {
+        settings: timer.settings,
+        container: { querySelector: () => null, appendChild: child => { bar = child; } },
+        updateDockedProgressBar() {},
+        exitDOMWindowDock: () => restores.push('dom')
+    });
+    dom.createDockedProgressBar('bottom');
+    const trigger = type => {
+        bar.dispatchEvent(new Event(type));
+        renderer.restoreFromDocked({ type });
+    };
+    sync();
+    trigger('click');
+    assert.deepEqual(restores, ['dom', 'restoreFromDocked']);
+    restores.length = 0;
+    timer.settings.pomodoroDockRestoreEvent = 'dblclick';
+    sync();
+    trigger('click');
+    trigger('click');
+    assert.deepEqual(restores, []);
+    trigger('dblclick');
+    assert.deepEqual(restores, ['dom', 'restoreFromDocked']);
+});
 
 test('状态按钮通过 IPC 打开工作休息状态和计时模式切换', () => {
     const view = fixture();
