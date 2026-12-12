@@ -473,10 +473,6 @@ export class HabitEditDialog {
 
         reminderGroup.appendChild(reminderTimesContainer);
         reminderGroup.appendChild(addTimeBtn);
-        const crossDayHint = document.createElement('div');
-        crossDayHint.textContent = i18n("habitReminderCrossDayHint") || '若结束时间早于开始时间（如 23:00 - 04:00），将自动按跨至次日处理并在日历视图中跨日显示';
-        crossDayHint.style.cssText = 'font-size: 12px; color: var(--b3-theme-on-surface-light);';
-        reminderGroup.appendChild(crossDayHint);
         form.appendChild(reminderGroup);
         const frequencySelect = frequencyGroup.querySelector('select') as HTMLSelectElement;
         const updateReminderVisibility = () => {
