@@ -83,6 +83,7 @@ export const POMODORO_MENU_ICON_PATHS = {
     randomRest: ['M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z', 'M8 8h.01M16 8h.01M12 12h.01M8 16h.01M16 16h.01'],
     randomRestOff: ['M2 2l20 20', 'M7 3h12a2 2 0 0 1 2 2v12', 'M17 21H5a2 2 0 0 1-2-2V7', 'M16 8h.01M8 16h.01'],
     settings: ['M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M1 14h6m2-6h6m2 8h6'],
+    windowStyle: ['M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z', 'M3 9h18M14 9v11'],
     fullscreen: ['M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5'],
     exitFullscreen: ['M3 8h5V3m8 0v5h5M8 21v-5H3m18 0h-5v5'],
     volume: ['m11 5-6 4H2v6h3l6 4Z', 'M15.5 8.5a5 5 0 0 1 0 7m3-10a9 9 0 0 1 0 13'],

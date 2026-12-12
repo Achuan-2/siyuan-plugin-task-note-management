@@ -432,6 +432,8 @@
     "pomodoroLongBreakIntervalDesc": "Set how many pomodoros before automatically entering long break mode, default 4 pomodoros",
     "pomodoroAutoMode": "Auto Pomodoro Mode",
     "pomodoroAutoModeDesc": "(For countdown pomodoro only) When enabled, work timer automatically enters break timer after completion, break automatically starts work timer, and automatically enters long break mode based on set interval",
+    "pomodoroWindowStyle": "Window Style",
+    "pomodoroWindowModeDock": "Dock",
     "pomodoroDefaultWindowMode": "Default Style",
     "pomodoroDefaultWindowModeDesc": "Mode used when opening a new standalone pomodoro window",
     "pomodoroWindowModeFull": "Full",

@@ -10,7 +10,7 @@ const ts = require('typescript');
 const source = fs.readFileSync(path.join(__dirname, '../src/components/panel/PomodoroTimer.ts'), 'utf8');
 const ast = ts.createSourceFile('PomodoroTimer.ts', source, ts.ScriptTarget.Latest, true);
 const timerClass = ast.statements.find(node => ts.isClassDeclaration(node) && node.name.text === 'PomodoroTimer');
-const names = ['showNativeSwitchMenuPopup', 'openPomodoroSettings', 'callMethod', 'toggleFullscreen',
+const names = ['showNativeSwitchMenuPopup', 'getWindowStyleOptions', 'openPomodoroSettings', 'callMethod', 'toggleFullscreen',
     'setBrowserWindowFullscreen', 'setupBrowserWindowFullscreen', 'exitFullscreen', 'getMiniWindowStyle',
     'getCurrentState', 'updateBrowserWindowContent', 'formatTime',
     'toggleBrowserWindowMiniMode', 'toggleBrowserWindowDock',
@@ -173,22 +173,53 @@ test('迷你模式将状态放在首层，低频操作放在更多子菜单', ()
     assert.deepEqual(mini.items.slice(0, 3).map(item => item.icon.name), ['work', 'shortBreak', 'longBreak']);
     assert.equal(mini.items[3].label, 'switchToCountUp');
     assert.equal(mini.items[4].label, 'more');
-    assert.equal(mini.items[4].submenu.length, 6);
-    for (const item of mini.items[4].submenu) assert.equal(typeof item.click, 'function');
+    assert.equal(mini.items[4].submenu.length, 7);
+    for (const item of mini.items[4].submenu.slice(0, 6)) assert.equal(typeof item.click, 'function');
     assert.equal(mini.options.window, view.owner);
 });
 
 test('更多按钮包含原有操作和切换专注目标', () => {
     const view = fixture();
     const menu = view.open('more');
-    assert.equal(menu.items.length, 6);
-    assert.deepEqual(menu.items.map(item => item.icon.name), ['pencil', 'randomRestOff', 'settings', 'fullscreen', 'volume', 'timer']);
+    assert.equal(menu.items.length, 7);
+    assert.deepEqual(menu.items.map(item => item.icon.name), ['pencil', 'randomRestOff', 'settings', 'fullscreen', 'volume', 'timer', 'windowStyle']);
     assert.ok(menu.items.every(item => item.icon.color === '#333333'));
-    assert.deepEqual(menu.items.map(item => item.label), ['pomodoroEditDuration', 'randomRestTurnedOff', 'pomodoroSettings', 'fullscreenMode', 'backgroundVolume', 'pomodoroSwitchFocusTarget']);
+    assert.deepEqual(menu.items.map(item => item.label), ['pomodoroEditDuration', 'randomRestTurnedOff', 'pomodoroSettings', 'fullscreenMode', 'backgroundVolume', 'pomodoroSwitchFocusTarget', 'pomodoroWindowStyle']);
     assert.equal(menu.items[3].accelerator, 'F11');
     menu.items[0].click();
     menu.items[2].click();
     assert.deepEqual(view.actions, ['editTime', ['openSetting', 'pomodoroSettings']]);
+});
+
+test('更多菜单标记当前样式，重复选择不切换，Mini 转 Dock 时清除迷你状态', async () => {
+    const view = fixture();
+    const { timer, owner, actions } = view;
+    timer.toggleBrowserWindowMiniMode = () => {
+        timer.isMiniMode = !timer.isMiniMode;
+        actions.push('toggleMini');
+    };
+    owner.isMaximized = () => false;
+    owner.destroy = () => actions.push('destroy');
+    timer.createBrowserWindow = () => actions.push('create');
+    const styles = () => (timer.isMiniMode ? view.open().items[4].submenu : view.open('more').items)
+        .find(item => item.label === 'pomodoroWindowStyle').submenu;
+    assert.deepEqual(styles().map(item => item.label), ['pomodoroWindowModeMini', 'pomodoroWindowModeDock', 'pomodoroWindowModeFull']);
+    assert.ok(styles().every(item => item.type === 'radio'));
+    assert.deepEqual(styles().map(item => item.checked), [false, false, true]);
+    styles()[2].click();
+    styles()[0].click();
+    styles()[0].click();
+    assert.deepEqual(actions, ['toggleMini']);
+    assert.deepEqual(styles().map(item => item.checked), [true, false, false]);
+    styles()[2].click();
+    assert.equal(timer.isMiniMode, false);
+    styles()[0].click();
+    styles()[1].click();
+    assert.equal(timer.isDocked, true);
+    assert.equal(timer.isMiniMode, false);
+    await new Promise(resolve => setTimeout(resolve, 65));
+    assert.deepEqual(actions.slice(-2), ['destroy', 'create']);
+    assert.deepEqual(view.savedSettings, []);
 });
 
 test('独立窗口和迷你窗可从更多打开专注目标选择框', () => {

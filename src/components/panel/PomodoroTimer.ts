@@ -3442,6 +3442,27 @@ export class PomodoroTimer {
         this.switchMenu.appendChild(this.randomRestToggleBtn);
         this.switchMenu.appendChild(settingsBtn);
         this.switchMenu.appendChild(switchTargetBtn);
+        if (!this.isTabMode) {
+            const row = document.createElement('label');
+            row.dataset.menuGroup = 'more';
+            row.style.cssText = this.getMenuItemStyle() + 'box-sizing: border-box; justify-content: space-between;';
+            row.textContent = i18n('pomodoroWindowStyle');
+            const select = document.createElement('select');
+            select.className = 'b3-select b3-select--small';
+            select.dataset.windowStyle = '';
+            for (const { value, label } of this.getWindowStyleOptions()) {
+                select.add(new Option(label, value));
+            }
+            select.addEventListener('change', () => {
+                this.hideSwitchMenu();
+                if (this.isFullscreen) this.exitFullscreen();
+                if (this.isMinimized) this.restore();
+                if (select.value === 'mini') this.minimize();
+                if (select.value === 'docked') this.enterDOMWindowDock();
+            });
+            row.appendChild(select);
+            this.switchMenu.appendChild(row);
+        }
 
         this.moreMenuBtn = document.createElement('button');
         this.moreMenuBtn.className = 'pomodoro-more-btn';
@@ -5317,9 +5338,14 @@ export class PomodoroTimer {
         }
     }
 
-    /**
-     * 显示切换菜单
-     */
+    private getWindowStyleOptions() {
+        return [
+            { value: 'mini', label: i18n('pomodoroWindowModeMini') },
+            { value: 'docked', label: i18n('pomodoroWindowModeDock') },
+            { value: 'full', label: i18n('pomodoroWindowModeFull') }
+        ] as const;
+    }
+
     private showSwitchMenu() {
         const anchorBtn = this.getSwitchMenuAnchorButton();
         if (!this.switchMenu || !anchorBtn) return;
@@ -5345,6 +5371,8 @@ export class PomodoroTimer {
             item.style.display = visible ? '' : 'none';
         });
         this.fullscreenBtn.style.display = this.isTabMode ? 'none' : this.fullscreenBtn.style.display;
+        const styleSelect = this.switchMenu.querySelector<HTMLSelectElement>('select[data-window-style]');
+        if (styleSelect) styleSelect.value = this.isMinimized ? 'mini' : 'full';
         setPomodoroIcon(this.fullscreenBtn, `⛶ ${i18n(this.isFullscreen ? 'exitFullscreen' : 'fullscreenMode')}`);
         (this.fullscreenBtn as HTMLButtonElement).disabled = this.isDocked;
         const editDurationBtn = this.switchMenu.querySelector<HTMLButtonElement>('[data-edit-duration]');
@@ -5573,6 +5601,24 @@ export class PomodoroTimer {
             label: i18n('pomodoroSwitchFocusTarget'),
             icon: menuIcon('timer'),
             click: () => { void this.openTaskEditDialog(true); }
+        }, {
+            label: i18n('pomodoroWindowStyle'),
+            icon: menuIcon('windowStyle'),
+            submenu: this.getWindowStyleOptions().map(({ value, label }) => ({
+                label,
+                type: 'radio',
+                checked: value === (this.isDocked ? 'docked' : this.isMiniMode ? 'mini' : 'full'),
+                click: () => {
+                    if (value === 'docked') {
+                        if (!this.isDocked) this.toggleBrowserWindowDock(pomodoroWindow, remote.screen);
+                    } else if (this.isDocked) {
+                        this.isMiniMode = value === 'mini';
+                        this.toggleBrowserWindowDock(pomodoroWindow, remote.screen);
+                    } else if (this.isMiniMode !== (value === 'mini')) {
+                        this.toggleBrowserWindowMiniMode(pomodoroWindow);
+                    }
+                }
+            }))
         }];
         if (kind === 'more') {
             for (const item of moreItems) menu.append(new MenuItem(item));
@@ -12431,6 +12477,7 @@ document.body.classList.remove('mini-mode');
                         height: 235
                     };
                 }
+                this.isMiniMode = false;
                 this.isDocked = true;
             } else {
                 // Leaving docked mode
