@@ -1,22 +1,42 @@
-## 未发布 / Unreleased
+## v7.3.3 / 20261212
 
 - 🔄 滴答清单与数据同步
-  - 在看板拖拽任务或编辑任务所属项目时，可在本地项目与滴答清单之间选择转为目标端任务或双向同步。双向同步任务在两个项目中显示，独立保留看板分组，改选本地项目时转移原有关联。
-  - 将滴答清单标签同步为订阅项目标签并显示在对应任务上，在思源为订阅任务增删标签时同步写回滴答清单，添加本地新标签时自动在滴答清单标签列表中创建。
-- 📋 项目看板
-  - 在任务右键菜单的「设置标签」中增加搜索框，并限制标签列表的高度，便于查找和选择标签。
-- 📝 任务编辑
-  - 标签区仅显示任务已添加的标签，支持直接移除标签，并通过可搜索、可关闭的列表添加其他标签。
+  - 在看板拖拽任务或编辑任务所属项目时，可在本地项目与滴答清单之间选择「转换」或「双向同步」。默认转换为目标项目的任务，选择双向同步则在两个项目中共享任务内容、完成状态和标签，各自保留看板分组。改选其他本地项目时，已有同步关系随之转移。
+  - 支持双向同步任务标签。滴答清单的标签和颜色会同步到订阅项目，在思源为可写任务添加标签时优先复用滴答清单中的同名标签，缺少时自动创建。
+  - 修复滴答清单同步时覆盖本地看板分组的问题。
+- 📝 任务编辑与项目看板
+  - 快捷提醒弹窗和日历支持将提醒转为子任务，默认用提醒备注作为标题，保留起止时间并继承父任务的项目和分类。在日历中可撤回转换，转换单次提醒不影响其他日期的重复提醒。
+  - 任务编辑弹窗仅显示已选标签，可直接移除。点击「添加标签」可搜索并选择其他标签，按 Esc 或点击关闭按钮收起列表。
+  - 项目看板右键菜单的「设置标签」支持搜索和滚动浏览，按回车即可选择搜索结果。
+- 🍅 番茄钟
+  - 独立窗口和悬浮窗的「更多」菜单支持切换完整、Mini 和 Dock 样式，不影响默认设置。Dock 栏默认单击恢复，也可改为双击恢复。
+  - 短休息和长休息可分别开启倒计时弹窗，默认均关闭，手动开始和自动切换休息时均生效。
+  - 「更多」菜单显示随机微休息的开关状态。微休息弹窗可隐藏关闭按钮，倒计时结束后自动关闭。
+  - 移除清除专注目标按钮，修复部分设置项显示 `undefined` 的问题。
+- 📅 习惯
+  - 日历中的习惯达标后才会淡化并给标题加删除线，提醒时段结束但尚未达标时保持正常显示。
+  - 习惯侧栏优先在同一行显示循环规则和提醒时间，空间不足时自动换行。隐藏起始日期，保留已设置的结束日期。
+  - 修复手机端重复注册习惯提醒导致重复通知的问题。
 
 ---
 
 - 🔄 Dida365 and data sync
-  - Choose between converting a task and keeping two-way sync when dragging it or changing its project between SiYuan and Dida365. Linked tasks appear in both projects with their own board groups, and choosing another local project moves the existing link.
-  - Dida365 tags appear as project tags on the corresponding tasks. Adding or removing tags on subscribed tasks in SiYuan updates Dida365 and creates missing tags in its tag list.
-- 📋 Project boards
-  - Added search and a scrollable list to the Set Tags submenu on task cards.
-- 📝 Task editing
-  - The tag field shows assigned tags with remove buttons and opens a searchable list with a Close button for adding more.
+  - When dragging a task or changing its project between SiYuan and Dida365, choose whether to convert it to a task in the destination project (default) or enable two-way sync. Linked tasks share content, completion status and tags while keeping separate board groups. Choosing another local project moves the existing link.
+  - Dida365 tags and colors now sync to subscribed projects. Adding a tag to a writable task in SiYuan reuses a matching Dida365 tag or creates one if needed. Removing a tag also updates the task in Dida365.
+  - Fixed Dida365 sync overwriting local board groups.
+- 📝 Task editing and project boards
+  - Convert a reminder into a subtask from the quick reminder dialog or calendar. The subtask uses the reminder note as its default title, keeps the start and end times, and inherits the parent’s project and category. Calendar conversions can be undone and leave other occurrences intact.
+  - The task editor shows only assigned tags, which you can remove directly. Open Add Tag to search for more tags, then press Esc or click the close button to dismiss the list.
+  - Search and scroll through tags in the board’s Set Tags context menu. Press Enter to select a result.
+- 🍅 Pomodoro
+  - Switch between full, Mini and Dock layouts from the More menu in the standalone or floating window without changing the default layout. Restore from the Dock with a single click (default) or a double-click.
+  - Enable countdown pop-ups separately for short and long breaks. Both are off by default and work for manual and automatic breaks.
+  - The More menu shows whether random microbreaks are enabled. You can hide the close button and let the microbreak pop-up close when the countdown ends.
+  - Removed the button for clearing the focus target and fixed `undefined` appearing in some settings.
+- 📅 Habits
+  - Calendar habits dim and show a struck-through title only after you reach the goal. Unfinished habits keep their normal appearance after the reminder period ends.
+  - The habit sidebar keeps recurrence and reminder times on one line when space allows. It hides the start date and still shows the end date when set.
+  - Fixed duplicate mobile notifications caused by scheduling the same habit reminder more than once.
 
 ## v7.3.2 / 20261206
 
