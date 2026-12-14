@@ -1,12 +1,17 @@
 // Run with: pnpm exec node --test scripts/test-reminder-panel-block-drop.cjs
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const ts = require('typescript');
 
-const source = ts.createSourceFile('ReminderPanel.ts', fs.readFileSync(path.join(__dirname,
-    '../src/components/panel/ReminderPanel.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
+const rootDir = path.resolve(__dirname, '..');
+const relative = 'src/components/panel/ReminderPanel.ts';
+const content = process.env.REMINDER_PANEL_SOURCE_REF
+    ? execFileSync('git', ['show', `${process.env.REMINDER_PANEL_SOURCE_REF}:${relative}`], { cwd: rootDir, encoding: 'utf8' })
+    : fs.readFileSync(path.join(rootDir, relative), 'utf8');
+const source = ts.createSourceFile('ReminderPanel.ts', content, ts.ScriptTarget.Latest, true);
 const names = new Set(['getReminderGroup', 'getReminderDisplayGroup', 'applyDropTargetGroupAttributes',
     'addContainerDragEvents', 'addItemByBlockId', 'extractSiYuanBlockIds', 'isSameNonPrioritySortGroup',
     'reorderReminders', 'reorderPriorityGroup', 'updateItemSort']);
@@ -18,18 +23,20 @@ const code = ts.transpileModule(`class Panel { ${methods} }`, {
 const today = '2026-11-13';
 const clone = value => JSON.parse(JSON.stringify(value));
 
-function fixture(mode, target, { root, daily = false } = {}) {
+function fixture(mode, target, { root, daily = false, beforeSave } = {}) {
     const tasks = [root, target].filter(Boolean);
     let data = Object.fromEntries(tasks.map(task => [task.id, clone(task)]));
-    const events = {}, previews = [], errors = [];
-    let nextId = 0, sorted = false, resolveLoaded;
-    const loaded = new Promise(resolve => { resolveLoaded = resolve; });
+    const events = {}, renders = [], errors = [], updates = [];
+    let nextId = 0, sorted = false;
     const container = { addEventListener(name, handler) { events[name] = handler; }, classList: { remove() {} } };
-    const window = { Lute: { NewNodeID: () => `created-${++nextId}` }, dispatchEvent() {} };
+    const window = { Lute: { NewNodeID: () => `created-${++nextId}` }, dispatchEvent() { updates.push(clone(data)); } };
     const dependencies = {
         i18n: key => key, getLogicalDateString: () => today, getRelativeDateString: () => '2026-11-14',
         getAllReminders: async () => clone(data),
-        saveReminders: async (_plugin, reminders) => { data = clone(reminders); },
+        saveReminders: async (_plugin, reminders) => {
+            if (beforeSave) await beforeSave(reminders);
+            data = clone(reminders);
+        },
         updateBindBlockAtrrs: async () => {}, showMessage: message => errors.push(message),
         window, document: {}, console: { log() {}, error: (...args) => errors.push(args) },
         Constants: { SIYUAN_DROP_GUTTER: 'siyuan-gutter', SIYUAN_DROP_FILE: 'siyuan-file', SIYUAN_DROP_TAB: 'siyuan-tab' },
@@ -49,35 +56,40 @@ function fixture(mode, target, { root, daily = false } = {}) {
         getReminderTodayGroup: task => task.isAvailableToday ? 'daily' : 'today',
         shouldTreatOnlyStartDateAsDeadline: task => !!task.date && task.treatStartDateAsDeadline !== false,
         getReminderLogicalDate: (date, time) => time === '01:00' ? '2026-11-12' : date,
-        getFilterAttributes: async () => ({ defaultDate: today, defaultEndDate: '2026-11-20',
+        getFilterAttributes: () => ({ defaultDate: today, defaultEndDate: '2026-11-20',
             defaultProjectId: 'filter-project', defaultCategoryId: 'a', defaultPriority: 'high' }),
         getBlockInfoSync: () => ({ title: '拖入的块', docId: '20261113000000-abcdefg' }),
         getBlockInfoForDrop: async () => ({ title: '拖入的块', docId: '20261113000000-abcdefg' }),
         isUuid: () => false, hideDropIndicator() {}, stopDragScroll() {},
         isDragDisabledBySortMode: () => false, getActiveSortCriteria: () => [{ method: 'priority' }],
         getNonPrioritySortGroupKey: () => '__ALLOW_ALL__',
-        renderReminders(reminders) { previews.push(clone(reminders.filter(task => task.blockId))); },
-        loadReminders: async () => { resolveLoaded(); },
+        renderReminders() {}, // 仅处理空列表，不会渲染任务卡片
+        async loadReminders() {
+            const merged = { ...data, ...Object.fromEntries(this.optimisticUpdatesCache) };
+            renders.push(clone(Object.values(merged).filter(task => task.blockId)));
+        },
     });
     const reorder = panel.reorderReminders.bind(panel);
     panel.reorderReminders = async (...args) => { sorted = true; return reorder(...args); };
     panel.addContainerDragEvents();
+    function startDrop(dropType = 'after', blockIds = ['20261113000001-abcdefg']) {
+        panel.getDropType = () => dropType;
+        const element = target ? { dataset: { reminderId: target.id, reminderGroup: daily ? 'daily' : undefined } } : null;
+        const gutterType = `siyuan-gutter\u200bmetadata\u200b${blockIds.join(',')}`;
+        return events.drop({
+            target: { closest: selector => selector === '.reminder-item' ? element : null },
+            dataTransfer: { types: [gutterType], getData: () => '' }, preventDefault() {},
+        });
+    }
     return {
-        panel, previews,
+        panel, renders, updates, errors, startDrop,
         async drop(dropType = 'after', blockIds = ['20261113000001-abcdefg']) {
-            panel.getDropType = () => dropType;
-            const element = { dataset: { reminderId: target.id, reminderGroup: daily ? 'daily' : undefined } };
-            const gutterType = `siyuan-gutter\u200bmetadata\u200b${blockIds.join(',')}`;
-            await events.drop({
-                target: { closest: selector => selector === '.reminder-item' ? element : null },
-                dataTransfer: { types: [gutterType], getData: () => '' }, preventDefault() {},
-            });
-            await loaded;
+            await startDrop(dropType, blockIds);
             assert.deepEqual(errors, []);
             const persisted = Object.values(data).filter(task => task.blockId);
             assert.equal(persisted.length, blockIds.length);
-            assert.equal(sorted, dropType !== 'set-parent');
-            return { preview: previews[0][0], persisted: persisted[0], all: persisted };
+            assert.equal(sorted, !!target && dropType !== 'set-parent');
+            return { preview: renders[0][0], persisted: persisted[0], all: persisted };
         },
     };
 }
@@ -167,4 +179,48 @@ test('未启用分组仍沿用原有块项目继承和筛选日期', async () =>
     assert.equal(persisted.customGroupId, 'block-group');
     assert.equal(persisted.date, today);
     assert.equal(persisted.endDate, '2026-11-20');
+});
+
+test('拖到侧栏空白处时先显示预览，逐条保存后自动更新且卡片 ID 不变', async () => {
+    const blockIds = ['20261113000001-abcdefg', '20261113000002-abcdefg'];
+    const saves = [];
+    let startSave;
+    const saveStarted = new Promise(resolve => { startSave = resolve; });
+    let finishSave;
+    const saveGate = new Promise(resolve => { finishSave = resolve; });
+    const f = fixture('none', null, {
+        async beforeSave(reminders) {
+            saves.push(Object.values(reminders).map(task => task.blockId));
+            startSave();
+            await saveGate;
+        },
+    });
+    const drop = f.startDrop('after', blockIds);
+    await saveStarted;
+    try {
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(f.renders.at(-1)?.map(task => task.blockId), blockIds);
+        assert.deepEqual(saves, [[blockIds[0]]]);
+        assert.deepEqual(f.updates, []);
+    } finally {
+        finishSave();
+        await drop;
+    }
+
+    const [preview, persisted] = f.renders;
+    assert.deepEqual(saves, [[blockIds[0]], blockIds]);
+    assert.deepEqual(persisted.map(task => task.id), preview.map(task => task.id));
+    assert.ok(persisted.every(task => task.projectId === 'block-project'));
+    assert.deepEqual(Object.values(f.updates[0]), persisted);
+    assert.equal(f.panel.optimisticUpdatesCache.size, 0);
+    assert.deepEqual(f.errors, []);
+});
+
+test('保存失败时撤销拖入预览并提示创建失败', async () => {
+    const f = fixture('none', null, { beforeSave: () => { throw new Error('save failed'); } });
+    await f.startDrop();
+    assert.equal(f.renders[0].length, 1);
+    assert.deepEqual(f.renders.at(-1), []);
+    assert.equal(f.panel.optimisticUpdatesCache.size, 0);
+    assert.ok(f.errors.includes('createFailed'));
 });

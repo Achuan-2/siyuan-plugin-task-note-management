@@ -6307,7 +6307,6 @@ export class ReminderPanel {
                 return;
             }
 
-            const dropStartTime = performance.now();
             console.log('🚀 [TaskNote Drag] 1. drop event fired!', {
                 types: Array.from(e.dataTransfer?.types || []),
                 dragElement: (window as any).siyuan?.dragElement
@@ -6445,14 +6444,11 @@ export class ReminderPanel {
                 console.log('🚀 [TaskNote Drag] 3. resolved blockIds =', blockIds);
 
                 if (blockIds.length > 0) {
-                    const optStartTime = performance.now();
-                    // 1. 纯同步极速乐观渲染：0 毫秒延迟，绝不等待任何 SQL 或 API
-                    let targetRemObject = targetInfo ? this.currentRemindersCache.find(r => r.id === targetInfo.id) : null;
-                    const defaultDate = getLogicalDateString();
+                    const targetRemObject = targetInfo ? this.currentRemindersCache.find(r => r.id === targetInfo.id) : null;
+                    const defaults = this.getFilterAttributes();
                     const globalDefaultProjectId = this.plugin?.settings?.unassignedTasksProjectId || undefined;
-                    const createdOptIds: string[] = [];
 
-                    for (const bid of blockIds) {
+                    const previews = blockIds.map(bid => {
                         const { title: optTitle, docId: optDocId } = this.getBlockInfoSync(bid, e);
                         let realBid = bid;
                         if (this.isUuid(bid)) {
@@ -6466,15 +6462,18 @@ export class ReminderPanel {
                             title: (optTitle || i18n('unnamedNote') || '未命名任务').trim(),
                             blockId: realBid,
                             docId: (optDocId && !this.isUuid(optDocId)) ? optDocId : (!this.isUuid(realBid) ? realBid : null),
-                            date: dropAsDaily ? undefined : defaultDate,
+                            date: dropAsDaily ? undefined : (defaults.defaultDate || getLogicalDateString()),
+                            endDate: dropAsDaily ? undefined : (defaults.defaultEndDate || undefined),
                             time: '',
+                            categoryId: defaults.defaultCategoryId,
+                            projectId: defaults.defaultProjectId || globalDefaultProjectId,
+                            priority: defaults.defaultPriority,
                             kanbanStatus: 'doing',
                             createdAt: new Date().toISOString(),
                             createdTime: new Date().toISOString(),
                             completed: false
                         };
                         if (dropAsDaily) optReminder.isAvailableToday = true;
-                        if (globalDefaultProjectId) optReminder.projectId = globalDefaultProjectId;
 
                         if (targetInfo && targetRemObject) {
                             if (targetInfo.dropType === 'set-parent') {
@@ -6493,37 +6492,23 @@ export class ReminderPanel {
                             this.applyDropTargetGroupAttributes(optReminder, targetRemObject, dropAsDaily);
                         }
 
-                        // 关键锁：写入乐观更新缓存 Map，防止随后的 loadReminders() 用旧 JSON 覆盖清空新任务！
-                        if (this.optimisticUpdatesCache) {
-                            this.optimisticUpdatesCache.set(optReminderId, optReminder);
+                        this.optimisticUpdatesCache.set(optReminderId, optReminder);
+                        return { blockId: bid, reminder: optReminder };
+                    });
+
+                    // 预览与保存使用同一个 ID，后台写入期间也按当前筛选渲染。
+                    void this.loadReminders();
+                    try {
+                        for (const { blockId, reminder } of previews) {
+                            await this.addItemByBlockId(blockId, reminder.id, defaults, targetInfo, e, dropAsDaily);
+                            if (this.optimisticUpdatesCache.get(reminder.id) === reminder) {
+                                this.optimisticUpdatesCache.delete(reminder.id);
+                            }
                         }
-                        createdOptIds.push(optReminderId);
-                        this.currentRemindersCache.push(optReminder);
+                    } finally {
+                        window.dispatchEvent(new CustomEvent('reminderUpdated', { detail: { source: this.panelId } }));
+                        await this.loadReminders();
                     }
-
-                    // 0ms 瞬间重绘侧栏 UI
-                    this.renderReminders(this.currentRemindersCache);
-                    console.log(`🚀 [TaskNote Drag] 4. optimistic render done in ${(performance.now() - optStartTime).toFixed(2)}ms (total drop -> render = ${(performance.now() - dropStartTime).toFixed(2)}ms)`);
-
-                    // 2. 后台并行执行完整的数据查询、继承分析与文件持久化
-                    (async () => {
-                        const bgStartTime = performance.now();
-                        console.log('🚀 [TaskNote Drag] 5. background persistence task started...');
-                        try {
-                            for (const bid of blockIds) {
-                                await this.addItemByBlockId(bid, targetInfo, e, dropAsDaily);
-                            }
-                        } finally {
-                            // 真正落盘完成后，清除乐观缓存锁
-                            if (this.optimisticUpdatesCache) {
-                                createdOptIds.forEach(id => this.optimisticUpdatesCache.delete(id));
-                            }
-                            console.log(`🚀 [TaskNote Drag] 6. background persistence task completed in ${(performance.now() - bgStartTime).toFixed(2)}ms, triggering loadReminders...`);
-                            window.dispatchEvent(new CustomEvent('reminderUpdated', { detail: { source: this.panelId } }));
-                            await this.loadReminders();
-                            console.log(`🚀 [TaskNote Drag] 7. ALL DONE! Total elapsed: ${(performance.now() - dropStartTime).toFixed(2)}ms`);
-                        }
-                    })();
                 }
             }
         });
@@ -6899,7 +6884,14 @@ export class ReminderPanel {
         };
     }
 
-    private async addItemByBlockId(blockId: string, targetInfo?: { id: string, isBefore: boolean, dropType?: 'before' | 'after' | 'set-parent' }, dropEvent?: DragEvent, dropAsDaily: boolean = false) {
+    private async addItemByBlockId(
+        blockId: string,
+        reminderId: string,
+        { defaultDate, defaultEndDate, defaultCategoryId, defaultProjectId, defaultPriority }: ReturnType<ReminderPanel['getFilterAttributes']>,
+        targetInfo?: { id: string, isBefore: boolean, dropType?: 'before' | 'after' | 'set-parent' },
+        dropEvent?: DragEvent,
+        dropAsDaily: boolean = false,
+    ) {
         const itemStart = performance.now();
         try {
             const { title: fetchedTitle, docId: fetchedDocId } = await this.getBlockInfoForDrop(blockId, dropEvent);
@@ -6912,7 +6904,6 @@ export class ReminderPanel {
             }
 
             const reminderData = await getAllReminders(this.plugin, undefined, false, 'sidebar');
-            const { defaultDate, defaultEndDate, defaultCategoryId, defaultProjectId, defaultPriority } = await this.getFilterAttributes();
             const globalDefaultProjectId = this.plugin?.settings?.unassignedTasksProjectId || undefined;
 
             // 获取块继承的项目、分组、分类（同块右键新建任务逻辑）
@@ -6936,7 +6927,6 @@ export class ReminderPanel {
 
             // 不需要去重，直接创建新任务
 
-            const reminderId = window.Lute?.NewNodeID?.() || `reminder_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
             let title = fetchedTitle || i18n('unnamedNote') || '未命名任务';
             if (title.length > 100) title = title.substring(0, 100) + '...';
 
@@ -7000,9 +6990,8 @@ export class ReminderPanel {
                     ? { ...targetRemObject, priority: newReminder.priority } : targetRemObject;
                 await this.reorderReminders(newReminder, sortTarget, targetInfo.isBefore, reminderData, true);
             }
-            // 异步后台保存落盘，不阻塞主流程
-            void saveReminders(this.plugin, reminderData);
-            console.log(`🚀 [TaskNote Drag]     ├─ saveReminders/reorder non-blocking trigger done in ${(performance.now() - t3).toFixed(2)}ms (total addItemByBlockId = ${(performance.now() - itemStart).toFixed(2)}ms)`);
+            await saveReminders(this.plugin, reminderData);
+            console.log(`🚀 [TaskNote Drag]     ├─ saveReminders/reorder done in ${(performance.now() - t3).toFixed(2)}ms (total addItemByBlockId = ${(performance.now() - itemStart).toFixed(2)}ms)`);
 
             // Update block attributes after saving so the reminder exists (run in background to keep UI instant)
             void updateBindBlockAtrrs(blockId, this.plugin, reminderData);
@@ -7085,7 +7074,7 @@ export class ReminderPanel {
         return { defaultDate, defaultEndDate };
     }
 
-    private async getFilterAttributes() {
+    private getFilterAttributes() {
         let defaultDate = '';
         let defaultEndDate = '';
         let defaultCategoryId: string | undefined = undefined;
