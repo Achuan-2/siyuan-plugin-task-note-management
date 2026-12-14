@@ -1561,7 +1561,8 @@ export class SubtasksDialog {
                     this.subtasks.push(savedTask);
                 }
             }
-            window.dispatchEvent(new CustomEvent('reminderUpdated', { detail: { projectId: task?.projectId || savedTask.projectId } }));
+            const projectId = savedTask.didaLocalPlacement ? undefined : task?.projectId || savedTask.projectId;
+            window.dispatchEvent(new CustomEvent('reminderUpdated', { detail: { projectId } }));
             void this.plugin.updateMobileNotification?.(savedTask, original)?.catch((error: unknown) => {
                 console.warn('Failed to update subtask notifications:', error);
             });

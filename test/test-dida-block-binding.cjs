@@ -959,6 +959,75 @@ test('本地任务编辑选择双向同步后只创建一个滴答任务，并�
     assert.equal((await f.getReminders('project')).local.didaTaskId, 'remote-1');
 });
 
+test('双向同步的本地父任务新建子任务后，两个项目立即显示同一个子任务', async () => {
+    const f = fixture();
+    await f.save({ id: 'parent', projectId: 'local-project', title: '父任务', customGroupId: 'local-group', milestoneId: 'local-milestone' });
+    const draft = await f.getReminders();
+    draft.parent.projectId = 'project';
+    draft.parent.customGroupId = 'dida_group_list';
+    delete draft.parent.milestoneId;
+    await f.api.saveReminders(f.plugin, draft, { didaTransferMode: 'sync' });
+
+    const parent = (await f.getReminders('local-project')).parent;
+    const child = { id: 'child', parentId: parent.id, title: '新子任务', projectId: parent.projectId, sort: 1000 };
+    const created = await f.api.createDidaSubscriptionSubtask(f.plugin, parent, child);
+    assert.equal(created.projectId, 'local-project');
+    assert.equal(created.customGroupId, 'local-group');
+    assert.equal(created.milestoneId, 'local-milestone');
+    assert.equal(created.sort, 1000);
+    const verify = async () => {
+        const local = (await f.getReminders('local-project')).child;
+        const subscription = (await f.getReminders('project')).child;
+        assert.equal(local.parentId, parent.id);
+        assert.equal(subscription.parentId, parent.id);
+        assert.equal(local.didaTaskId, subscription.didaTaskId);
+        assert.equal(local.customGroupId, 'local-group');
+        assert.equal(subscription.customGroupId, 'dida_group_list');
+        assert.equal(subscription.milestoneId, undefined);
+        assert.equal((await f.getEnvironmentSafeReminders()).child.projectId, 'local-project');
+    };
+    await verify();
+    await f.api.createDidaSubscriptionSubtask(f.plugin, parent, child);
+    await f.sync();
+    await verify();
+    assert.equal(f.remote.size, 2);
+    assert.equal(f.remote.get(created.didaTaskId).parentId, parent.didaTaskId);
+    assert.deepEqual(Object.keys(await f.plugin.loadReminderData()), []);
+});
+
+test('滴答重新同步补齐旧子任务的本地位置，并保留显式移回订阅项目的子任务', async () => {
+    const f = fixture();
+    f.setTransferMode('sync');
+    f.remote.set('grandchild', { id: 'grandchild', projectId: 'list', parentId: 'child' });
+    f.remote.set('child', { id: 'child', projectId: 'list', parentId: 'parent' });
+    f.remote.set('parent', { id: 'parent', projectId: 'list' });
+    f.remote.set('former-child', { id: 'former-child', projectId: 'list', parentId: 'parent' });
+    await f.sync();
+    const parentId = f.get('parent').id;
+    const childId = f.get('child').id;
+    const grandchildId = f.get('grandchild').id;
+    const formerChildId = f.get('former-child').id;
+    delete f.remote.get('former-child').parentId;
+    await f.moveToLocal(parentId);
+    assert.equal((await f.getReminders('local-project'))[childId], undefined);
+
+    await f.sync();
+    let local = await f.getReminders('local-project');
+    assert.equal(local[childId].parentId, parentId);
+    assert.equal(local[grandchildId].parentId, childId);
+    assert.equal(local[grandchildId].customGroupId, 'local-group');
+    assert.equal(local[formerChildId], undefined);
+    assert.equal(f.writes.length, 0);
+
+    local[grandchildId].projectId = 'project';
+    local[grandchildId].customGroupId = 'dida_group_list';
+    await f.api.saveReminders(f.plugin, local);
+    await f.sync();
+    local = await f.getReminders('local-project');
+    assert.equal(local[grandchildId], undefined);
+    assert.equal((await f.getReminders('project'))[grandchildId].parentId, childId);
+});
+
 test('本地任务转为滴答任务前可取消，创建失败时保留本地原任务', async () => {
     const f = fixture();
     await f.save({ id: 'local', projectId: 'local-project', title: '原本是本地任务' });

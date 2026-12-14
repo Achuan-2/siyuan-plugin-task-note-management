@@ -23,7 +23,7 @@ import {
     didaTagKey, getDidaTagsForTagIds, getDidaTagAssignments, mergeDidaProjectTags,
     mergeDidaTaskTagIds, normalizeDidaTagNames, type DidaProjectTag, type DidaTag,
 } from './didaTaskTags';
-import { normalizeDidaPlacement, projectDidaTask, readDidaLocalPlacement } from './didaTaskPlacement';
+import { type DidaLocalPlacement, normalizeDidaPlacement, projectDidaTask, readDidaLocalPlacement } from './didaTaskPlacement';
 import type { DidaTransferDirection, DidaTransferMode } from '../components/dialog/DidaTaskTransferDialog';
 import { buildRRuleFromRepeat } from './icsRepeatRule';
 
@@ -644,6 +644,17 @@ export async function setDidaSubscriptionTaskParent(plugin: any, child: any, par
     });
 }
 
+function getDidaSubtaskPlacement(parentPlacement: DidaLocalPlacement, sort?: number): DidaLocalPlacement {
+    const status = parentPlacement.kanbanStatus;
+    return {
+        projectId: parentPlacement.projectId,
+        customGroupId: parentPlacement.customGroupId,
+        milestoneId: parentPlacement.milestoneId,
+        kanbanStatus: status && status !== 'completed' && status !== 'abandoned' ? status : 'doing',
+        sort,
+    };
+}
+
 async function createSubscribedDidaTask(
     plugin: any, subscription: IcsSubscription, task: any, parent: any,
     transfer: { inheritedTags?: DidaTag[]; repeatFlag?: string } = {},
@@ -661,10 +672,14 @@ async function createSubscribedDidaTask(
     if (tagWriteFailed) {
         void pushErrMsg(i18n('didaTaskTagSyncFailed')).catch(error => console.warn('Failed to show tag sync error:', error));
     }
+    const parentPlacement = task.parentId
+        ? normalizeDidaPlacement(parent, subscription.projectId)?.didaLocalPlacement
+        : undefined;
     return {
         ...task,
         ...created,
         ...tagAssignments,
+        ...(parentPlacement ? { didaLocalPlacement: getDidaSubtaskPlacement(parentPlacement, task.sort) } : {}),
         sort: created.sort ?? task.sort,
         customGroupId: task.parentId ? created.customGroupId : task.customGroupId || created.customGroupId,
         url: task.url || created.url,
@@ -750,17 +765,19 @@ export async function createDidaSubscriptionSubtask(plugin: any, parent: any, ta
         if (!currentParent || currentParent.manualDelete || currentParent.didaTaskId !== parent.didaTaskId) {
             throw new Error('The Dida365 parent task is unavailable');
         }
+        const subscriptionParent = normalizeDidaPlacement(currentParent, subscription.projectId);
         const saved = tasks[task.id]?.didaTaskId ? tasks[task.id] : await createSubscribedDidaTask(plugin, subscription, {
             ...task,
+            ...getDidaSubtaskPlacement(subscriptionParent, task.sort),
             projectId: subscription.projectId,
             subscriptionId: subscription.id,
             isSubscribed: true,
-        }, currentParent);
+        }, subscriptionParent);
         if (saved !== tasks[task.id]) {
             await saveSubscriptionTasks(plugin, subscription.id, { ...tasks, [task.id]: saved });
         }
         return {
-            ...saved,
+            ...projectDidaTask(saved, subscription.projectId, parent.projectId ? [parent.projectId] : undefined),
             caldavEditable: true,
             caldavDeletable: isSubscriptionDeletable(subscription),
             showNoteInCalendar: subscription.showNoteInCalendar,
@@ -1083,7 +1100,8 @@ function mergeDidaViewChanges(current: any, next: any, subscriptionProjectId: st
             ...next,
             customGroupId: next.customGroupId || current.customGroupId,
             tagIds: next.tagIds || current.tagIds,
-            didaLocalPlacement: undefined,
+            // null records an explicit unlink, so future pulls do not inherit the parent's placement.
+            didaLocalPlacement: null,
             [didaSourceTagIds]: current.tagIds || [],
         } : { ...next, didaLocalPlacement: currentLocal };
     }
@@ -1396,7 +1414,7 @@ async function moveLocalTasksToDida(
             updated[task.id] = {
                 ...stored,
                 id: task.id,
-                didaLocalPlacement: move.mode === 'sync' ? readDidaLocalPlacement(move.source) : undefined,
+                didaLocalPlacement: move.mode === 'sync' ? readDidaLocalPlacement(move.source) : null,
             };
             local[task.id] = { ...local[task.id], didaTransferReceipt: { subscriptionId: subscription.id, task: updated[task.id] } };
             confirmed.add(task.id);
@@ -1669,6 +1687,7 @@ async function buildTasksFromSubscriptionEvents(
     const subscriptionType = subscription.type || 'ics';
     const isDida = subscriptionType === 'dida';
     const didaTaskIdToLocalId = new Map<string, string>();
+    const fetchedDidaChildIds = new Set<string>();
     const documentIdsByBlock = new Map<string, string | undefined>();
 
     for (const event of events) {
@@ -1686,6 +1705,7 @@ async function buildTasksFromSubscriptionEvents(
 
         if (isDida && event.didaTaskId) {
             didaTaskIdToLocalId.set(event.didaTaskId, id);
+            if (event.didaParentTaskId) fetchedDidaChildIds.add(id);
         }
 
         const isPast = isDida ? false : isEventPast(event);
@@ -1788,7 +1808,8 @@ async function buildTasksFromSubscriptionEvents(
 
     // Link Dida365 subtasks to their parent tasks within the same subscription
     if (isDida && didaTaskIdToLocalId.size > 0) {
-        Object.values(tasks).forEach((task: any) => {
+        const didaTasks = Object.values(tasks) as any[];
+        didaTasks.forEach(task => {
             if (!task || task.manualDelete) return;
             if (task.didaParentTaskId) {
                 const mappedParentId = didaTaskIdToLocalId.get(task.didaParentTaskId);
@@ -1801,6 +1822,20 @@ async function buildTasksFromSubscriptionEvents(
                 delete task.parentId;
             }
         });
+
+        // Backfill children created before their parent's local placement was inherited.
+        const linkedParents = didaTasks.filter(task => task.didaLocalPlacement);
+        if (linkedParents.length > 0) {
+            const hierarchy = new TaskHierarchyIndex(didaTasks);
+            while (linkedParents.length > 0) {
+                const parent = linkedParents.pop()!;
+                for (const child of hierarchy.children(parent.id)) {
+                    if (child.didaLocalPlacement !== undefined || !fetchedDidaChildIds.has(child.id)) continue;
+                    child.didaLocalPlacement = getDidaSubtaskPlacement(parent.didaLocalPlacement, child.sort);
+                    linkedParents.push(child);
+                }
+            }
+        }
     }
 
     // Re-attach manually deleted tasks so the markers persist across syncs
