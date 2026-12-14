@@ -90,6 +90,10 @@
             width: 80px !important;
             margin: 0 !important;
         }
+
+        [hidden] {
+            display: none;
+        }
     }
 
     .repeat-settings-skip-list {
@@ -104,6 +108,10 @@
         gap: 12px;
         min-height: 34px;
         font-size: 13px;
+
+        &[hidden] {
+            display: none;
+        }
 
         .b3-select {
             width: 100%;

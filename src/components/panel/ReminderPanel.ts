@@ -4001,7 +4001,7 @@ export class ReminderPanel {
                     let isInstanceCompleted = isRepeatInstanceCompleted(reminder, originalInstanceDate);
 
                     // 对于订阅任务的重复实例，检查是否过期并自动标记为已完成
-                    if (reminder.isSubscribed && !isInstanceCompleted) {
+                    if (reminder.isSubscribed && reminder.repeat.type !== 'after-completion' && !isInstanceCompleted) {
                         const instanceIsPast = isEventPast({
                             ...reminder,
                             date: instance.date,

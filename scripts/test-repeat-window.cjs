@@ -46,6 +46,64 @@ function compare(reminder, start, end = start, options = {}, limit = 100) {
 const reminder = (repeat, extra = {}) => ({ id: 'repeat', title: 'task', date: '2025-12-01', time: '08:00',
     repeat: { enabled: true, type: 'daily', ...repeat }, ...extra });
 
+test('按完成日期每三天重复，延期前只有当前任务，周六完成后移到周二', () => {
+    const task = reminder({ type: 'after-completion', interval: 3 }, {
+        date: '2026-12-15', reminderTimes: [{ time: '09:30' }]
+    });
+    const instances = () => current.generateRepeatInstances(task, '2026-12-15', '2026-12-31');
+    const pending = () => instances().filter(instance => !instance.completed).map(instance => instance.date);
+
+    assert.deepEqual(pending(), ['2026-12-15']);
+    current.setRepeatInstanceCompletion(task, '2026-12-15', true, '2026-12-15 09:30');
+    assert.deepEqual(pending(), ['2026-12-18']);
+    assert.deepEqual(current.generateRepeatInstances(task, '2026-12-19', '2026-12-31'), []);
+    assert.equal(current.generateRepeatInstancesWithFutureGuarantee(task, '2027-04-01')[0].date, '2026-12-18');
+
+    current.setRepeatInstanceCompletion(task, '2026-12-18', true, '2026-12-19 09:30');
+    assert.deepEqual(pending(), ['2026-12-22']);
+    assert.equal(instances().at(-1).reminderTimes[0].time, '2026-12-22T09:30');
+    assert.equal(current.setRepeatInstanceCompletion(task, '2026-12-21', true, '2026-12-21 09:30'), false);
+
+    current.setRepeatInstanceCompletion(task, '2026-12-18', false);
+    assert.deepEqual(pending(), ['2026-12-18']);
+});
+
+test('完成日期重复支持按周、按月月底、跳过日期及重复结束条件', () => {
+    const weekly = reminder({
+        type: 'after-completion', completionUnit: 'week', interval: 1,
+        endType: 'count', endCount: 2, reminderSkipWeekendMode: 'saturdaySunday', reminderSkipHolidays: true
+    }, { date: '2026-12-18' });
+    const holidayData = { '2026-12-28': { type: 'holiday' } };
+    const generate = task => current.generateRepeatInstances(task, '2026-12-01', '2027-04-01', 100, { holidayData });
+    current.setRepeatInstanceCompletion(weekly, '2026-12-18', true, '2026-12-19 09:30');
+    assert.deepEqual(generate(weekly).map(instance => instance.date), ['2026-12-18', '2026-12-29']);
+    current.setRepeatInstanceCompletion(weekly, '2026-12-26', true, '2026-12-29 09:30');
+    assert.ok(generate(weekly).every(instance => instance.completed));
+    assert.equal(generate(weekly).length, 2);
+
+    const monthly = reminder({ type: 'after-completion', completionUnit: 'month', interval: 1 }, { date: '2027-01-31' });
+    current.setRepeatInstanceCompletion(monthly, '2027-01-31', true, '2027-01-31 09:30');
+    assert.equal(generate(monthly).at(-1).date, '2027-02-28');
+    monthly.repeat.endType = 'date';
+    monthly.repeat.endDate = '2027-02-27';
+    assert.deepEqual(generate(monthly).map(instance => instance.date), ['2027-01-31']);
+});
+
+test('提前完成后即使下一次日期相同，也保留独立的实例和完成记录', () => {
+    const task = reminder({ type: 'after-completion', interval: 3 }, { date: '2026-12-18' });
+    current.setRepeatInstanceCompletion(task, '2026-12-18', true, '2026-12-15 09:30');
+    const generate = () => current.generateRepeatInstances(task, '2026-12-18', '2026-12-31');
+    assert.deepEqual(generate().map(instance => [instance.instanceId, instance.date, instance.completed]), [
+        ['repeat_2026-12-18', '2026-12-18', true],
+        ['repeat_2026-12-19', '2026-12-18', false]
+    ]);
+    current.setRepeatInstanceCompletion(task, '2026-12-19', true, '2026-12-18 09:30');
+    assert.deepEqual(generate().map(instance => instance.date), ['2026-12-18', '2026-12-18', '2026-12-21']);
+    current.setRepeatInstanceCompletion(task, '2026-12-19', false);
+    current.setRepeatInstanceOverride(task, '2026-12-19', 'date', '2026-12-22');
+    assert.deepEqual(current.generateRepeatInstances(task, '2026-12-22', '2026-12-22').map(instance => instance.instanceId), ['repeat_2026-12-19']);
+});
+
 test('所有重复规则保持原周期相位，查询区间与原逐日实现完全一致', () => {
     const rules = [
         { type: 'daily', interval: 3 }, { type: 'weekly', interval: 2, weekDays: [1, 3, 6] },

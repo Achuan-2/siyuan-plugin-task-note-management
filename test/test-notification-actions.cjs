@@ -11,16 +11,8 @@ const source = fs.readFileSync(path.join(root, 'src/services/ReminderNotificatio
 const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
 }).outputText;
-const repeatSource = ts.transpileModule(fs.readFileSync(path.join(root, 'src/components/dataManager/repeatUtils.ts'), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
-}).outputText;
 const dates = { getLocalDateString: () => '2026-10-08', getLogicalDateString: () => '2026-10-08', getLocalDateTimeString: () => '2026-10-08 09:30:00' };
-const repeat = { exports: {} };
-new Function('require', 'module', 'exports', repeatSource)(
-    name => name === '../../utils/monthlyRepeat' ? createKernelLoader()('src/utils/monthlyRepeat.ts')
-        : name === '../../utils/dateUtils' ? dates : name === '../../pluginInstance' ? { i18n: () => '' }
-        : name === '../../utils/lunarUtils' || name === '../../utils/reminderSkipDate' ? {} : require(name), repeat, repeat.exports
-);
+const repeat = createKernelLoader()('src/components/dataManager/repeatUtils.ts');
 
 function fixture(data = {}, platform = 'win32', version = '42.0.0', nativeSupported = true) {
     const notices = [];
@@ -59,7 +51,7 @@ function fixture(data = {}, platform = 'win32', version = '42.0.0', nativeSuppor
             show() { assert.fail('通知打卡应直接打开添加弹窗'); }
         } },
         '../utils/dateUtils': dates,
-        '../components/dataManager/repeatUtils': repeat.exports
+        '../components/dataManager/repeatUtils': repeat
     };
     new Function('exports', 'require', 'window', 'Notification', 'CustomEvent', compiled)(
         exports, name => {
@@ -69,6 +61,7 @@ function fixture(data = {}, platform = 'win32', version = '42.0.0', nativeSuppor
     );
     const host = {
         isInMobileApp: false,
+        settings: {}, loadHolidayData: async () => ({}),
         loadReminderData: async () => data, loadHabitData: async () => data,
         saveReminderData: async () => { harness.writes = (harness.writes || 0) + 1; },
         updateMobileNotification: async () => {}, playTaskCompleteSound: async () => {}, updateBadges() {}
@@ -79,6 +72,19 @@ function fixture(data = {}, platform = 'win32', version = '42.0.0', nativeSuppor
     harness.showActions = info => { harness.dialog = info; };
     return { harness, notices, checks, savedHabits, host, dependencies };
 }
+
+test('通知完成按完成日期重复的任务，忽略已失效的实例通知', async () => {
+    const task = { id: 'task', date: '2026-10-05', time: '09:30', repeat: { enabled: true, type: 'after-completion', interval: 3 } };
+    const { harness } = fixture({ task });
+    const info = { originalId: task.id, isRepeatInstance: true };
+    await harness.handleAction({ ...info, id: 'task_2026-10-05' }, 'complete');
+    await harness.handleAction({ ...info, id: 'task_2026-10-08' }, 'complete');
+    const instances = repeat.generateRepeatInstances(task, '2026-10-01', '2026-10-31');
+    assert.deepEqual(instances.map(instance => [instance.date, instance.completed]), [
+        ['2026-10-05', true], ['2026-10-11', false]
+    ]);
+    assert.equal(harness.writes, 1);
+});
 
 test('普通任务完成联动子任务、更新时间和进度，重复点击不再保存', async () => {
     const data = {

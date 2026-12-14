@@ -7704,7 +7704,7 @@ export class QuickReminderDialog {
                 reminder.pinned = pinned;
 
                 // 如果是周期任务，自动完成所有过去的实例
-                if (this.repeatConfig.enabled && date) {
+                if (this.repeatConfig.enabled && this.repeatConfig.type !== 'after-completion' && date) {
                     const { generateRepeatInstances } = await import("../dataManager/repeatUtils");
                     const today = getLogicalDateString();
 
@@ -8351,7 +8351,7 @@ export class QuickReminderDialog {
         return {
             ...originalReminder,
             ...(state || {}),
-            date: state?.date || originalDateKey,
+            date: state?.date || state?.completionRepeatDate || originalDateKey,
             instanceId: `${originalReminder.id}_${originalDateKey}`,
             originalId: originalReminder.id,
             completed: !!instanceState?.completed,

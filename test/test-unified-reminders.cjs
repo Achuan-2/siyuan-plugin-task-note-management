@@ -466,7 +466,31 @@ test('重复时间段任务支持跨天与 1 周提前提醒，且不会误触�
     assert.equal(fridayEvents.some(event => event.reminderInfo.originalId === 'dailySkipWeekend' && event.reminderInfo.instanceId === 'dailySkipWeekend_2026-10-10'), false);
 });
 
-test('移动端通知计划包含时间段任务的全局提前提醒时间点', async t => {
+test('内核提醒在实际完成前不会预排，延迟完成后只在新日期触发', async t => {
+    const task = {
+        id: 'gym', date: '2026-10-05', time: '09:30',
+        repeat: {
+            enabled: true, type: 'after-completion', interval: 3,
+            instances: { '2026-10-05': { completed: true, completedTime: '2026-10-05 09:30' } }
+        }
+    };
+    const f = fixture(t, { 'reminder.json': { gym: task } });
+    const keysOn = async date => {
+        const now = new Date(`${date}T09:30:10`);
+        const { events } = await f.service.getFrontendEvents(now);
+        return events.filter(event => event.reminderInfo.originalId === 'gym').map(event => event.reminderInfo.instanceId);
+    };
+
+    assert.deepEqual(await keysOn('2026-10-08'), ['gym_2026-10-08']);
+    assert.deepEqual(await keysOn('2026-10-11'), []);
+
+    const { setRepeatInstanceCompletion } = load('src/components/dataManager/repeatUtils.ts');
+    setRepeatInstanceCompletion(f.files['reminder.json'].gym, '2026-10-08', true, '2026-10-09 09:30');
+    assert.deepEqual(await keysOn('2026-10-11'), []);
+    assert.deepEqual(await keysOn('2026-10-12'), ['gym_2026-10-12']);
+});
+
+test('移动端通知计划包含提前提醒并随实际完成日期更新', async t => {
     t.mock.timers.enable({ apis: ['Date'], now: at().getTime() });
     const sourcePath = require.resolve('../src/index.ts');
     const source = ts.createSourceFile(sourcePath, fs.readFileSync(sourcePath, 'utf8'), ts.ScriptTarget.Latest, true);
@@ -476,16 +500,23 @@ test('移动端通知计划包含时间段任务的全局提前提醒时间点',
     const compiled = ts.transpileModule(`class MobileHost { ${methods.join('\n')} }`, {
         compilerOptions: { target: ts.ScriptTarget.ES2020 },
     }).outputText;
-    const { withSubscribedReminderTimes } = load('src/components/dataManager/repeatUtils.ts');
+    const repeatUtils = load('src/components/dataManager/repeatUtils.ts');
+    const repeatDependencies = {
+        withSubscribedReminderTimes: repeatUtils.withSubscribedReminderTimes,
+        generateRepeatInstances: repeatUtils.generateRepeatInstances,
+        getRelativeReminderWindow: repeatUtils.getRelativeReminderWindow,
+        getDaysDifference: repeatUtils.getDaysDifference,
+        addDaysToDate: repeatUtils.addDaysToDate,
+    };
     const { getLogicalDateString } = load('src/utils/dateUtils.ts');
     const MobileHost = new Function(
-        'withSubscribedReminderTimes',
+        ...Object.keys(repeatDependencies),
         'getLogicalDateString',
         'computeTimedTaskAdvanceOccurrences',
         'getTimedTaskAdvanceLookAheadDays',
         `${compiled}; return MobileHost;`
     )(
-        withSubscribedReminderTimes,
+        ...Object.values(repeatDependencies),
         getLogicalDateString,
         computeTimedTaskAdvanceOccurrences,
         getTimedTaskAdvanceLookAheadDays,
@@ -506,4 +537,19 @@ test('移动端通知计划包含时间段任务的全局提前提醒时间点',
             new Date('2026-10-09T10:00').toISOString(),
         ],
     });
+
+    host.settings.timedTaskAdvanceReminders = [];
+    const gym = {
+        id: 'gym', date: '2026-10-05', time: '10:00',
+        repeat: {
+            enabled: true, type: 'after-completion', interval: 3,
+            instances: {
+                '2026-10-05': { completed: true, completedTime: '2026-10-05 10:00' },
+                '2026-10-11': { reminderTimes: [{ time: '2026-10-11T12:00' }] }
+            }
+        }
+    };
+    assert.deepEqual(host.buildMobileNotificationPlan([gym], 7), { gym: [new Date('2026-10-08T10:00').toISOString()] });
+    repeatUtils.setRepeatInstanceCompletion(gym, '2026-10-08', true, '2026-10-09 10:00');
+    assert.deepEqual(host.buildMobileNotificationPlan([gym], 7), { gym: [new Date('2026-10-12T10:00').toISOString()] });
 });

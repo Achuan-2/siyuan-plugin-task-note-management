@@ -31,7 +31,7 @@ interface NotificationAction {
 // 只依赖通知操作需要的插件能力，番茄钟入口通过回调注入。
 type NotificationHost = Pick<ReminderPlugin,
     'isInMobileApp' | 'loadHabitData' | 'saveHabitPartial' | 'loadReminderData' | 'saveReminderData' |
-    'updateMobileNotification' | 'playTaskCompleteSound'>;
+    'updateMobileNotification' | 'playTaskCompleteSound' | 'settings' | 'loadHolidayData'>;
 
 /** 管理系统通知、兼容操作框和按钮操作，不负责到期提醒的扫描与调度。 */
 export class ReminderNotificationService {
@@ -108,12 +108,23 @@ export class ReminderNotificationService {
             const state = instanceDate ? getRepeatInstanceState(task, instanceDate) : undefined;
             if (!task || task.completed || state?.completed || state?.deleted) return;
 
+            const afterCompletion = isInstance && task.repeat?.type === 'after-completion';
+            const currentInstance = afterCompletion
+                ? generateRepeatInstances(task, instanceDate, instanceDate, 1, {
+                    settings: this.plugin.settings,
+                    holidayData: await this.plugin.loadHolidayData(),
+                    includePendingCompletionRepeat: true
+                }).find(instance => getRepeatInstanceOriginalKey(instance) === instanceDate)
+                : undefined;
+            if (afterCompletion && !currentInstance) return;
+
             if (action === 'pomodoro') {
                 const currentTask = isInstance
                     ? {
                         ...task,
-                        ...generateRepeatInstances(task, instanceDate, instanceDate).find(instance => getRepeatInstanceOriginalKey(instance) === instanceDate),
+                        ...(!currentInstance && generateRepeatInstances(task, instanceDate, instanceDate).find(instance => getRepeatInstanceOriginalKey(instance) === instanceDate)),
                         ...state,
+                        ...currentInstance,
                         id: reminderInfo.id, originalId: taskId, isRepeatInstance: true, instanceId: reminderInfo.instanceId || reminderInfo.id
                     }
                     : task;
@@ -142,7 +153,7 @@ export class ReminderNotificationService {
             const state = date ? getRepeatInstanceState(task, date) : undefined;
             if (state?.deleted) return;
             if (date) {
-                if (!state?.completed) setRepeatInstanceCompletion(task, date, true, completedTime);
+                if (!state?.completed && !setRepeatInstanceCompletion(task, date, true, completedTime)) return;
             } else {
                 if (!task.completed) task.completedTime = completedTime;
                 task.completed = true;

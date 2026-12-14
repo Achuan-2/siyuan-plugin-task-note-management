@@ -1717,7 +1717,7 @@ class SmartBatchDialog {
                 }
 
                 // 如果是周期任务，自动完成所有过去的实例
-                if (setting.repeatConfig?.enabled && setting.date) {
+                if (setting.repeatConfig?.enabled && setting.repeatConfig.type !== 'after-completion' && setting.date) {
                     const { generateRepeatInstances, setRepeatInstanceCompletion, getRepeatInstanceOriginalKey } = await import("../dataManager/repeatUtils");
 
                     const today = getLogicalDateString();

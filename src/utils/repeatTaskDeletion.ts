@@ -69,7 +69,7 @@ function detachCompletedReminder(reminder: any): any {
     // 已完成实例成为独立的本地任务，不再生成周期实例或参与订阅同步。
     for (const field of [
         'repeat', 'isRepeated', 'isRepeatedInstance', 'isRepeatInstance', 'originalId', 'instanceId', 'instanceDate',
-        'deleted', 'modifiedAt', 'preservedFromSeriesEdit', 'isSubscribed', 'subscriptionId', 'subscriptionType',
+        'deleted', 'modifiedAt', 'completionRepeatDate', 'preservedFromSeriesEdit', 'isSubscribed', 'subscriptionId', 'subscriptionType',
         'caldavEditable', 'caldavDeletable', 'caldavHref', 'caldavEtag', 'caldavRawIcs',
         'didaTaskId', 'didaProjectId', 'didaListId', 'didaParentTaskId', 'didaEtag', 'didaKind', 'didaItems', 'didaTags', 'noteId',
     ]) {
@@ -99,7 +99,7 @@ export function createCompletedInstanceReminders(reminder: any, options: RepeatD
     const occurrenceDates = new Map(postponedInstances.map(instance => [getRepeatInstanceOriginalKey(instance), instance.date]));
     for (const instanceDate of completedDates) {
         const state = getRepeatInstanceState(reminder, instanceDate);
-        const date = getInstanceField(state, 'date', occurrenceDates.get(instanceDate) || instanceDate);
+        const date = getInstanceField(state, 'date', occurrenceDates.get(instanceDate) || state.completionRepeatDate || instanceDate);
         const defaultEndDate = reminder.date && reminder.endDate
             ? addDaysToDate(date, getDaysDifference(reminder.date, reminder.endDate))
             : undefined;

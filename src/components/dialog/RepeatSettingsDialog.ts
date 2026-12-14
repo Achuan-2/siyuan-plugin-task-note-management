@@ -7,10 +7,12 @@ import { normalizeReminderSkipWeekendMode, type ReminderSkipWeekendMode } from "
 import type { MonthlyRepeatMode, MonthlyWeekOrder, MonthlyWeekRule } from "../../utils/monthlyRepeat";
 export type { MonthlyRepeatMode, MonthlyWeekOrder, MonthlyWeekRule } from "../../utils/monthlyRepeat";
 export type RepeatSkippedDateAction = 'skip' | 'postpone';
+export type CompletionRepeatUnit = 'day' | 'week' | 'month';
 
 export interface RepeatInstanceState {
     completed?: boolean;
     completedTime?: string;
+    completionRepeatDate?: string; // 按完成日期重复时，记录与实例键不同的原定日期
     modifiedAt?: string;
     preservedFromSeriesEdit?: boolean;
     deleted?: boolean;
@@ -58,8 +60,9 @@ export interface RepeatInstanceState {
 
 export interface RepeatConfig {
     enabled: boolean;
-    type: 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom' | 'ebbinghaus' | 'lunar-monthly' | 'lunar-yearly';
+    type: 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom' | 'ebbinghaus' | 'lunar-monthly' | 'lunar-yearly' | 'after-completion';
     interval: number; // 间隔，如每2天、每3周
+    completionUnit?: CompletionRepeatUnit;
     weekDays?: number[]; // 每周的哪几天 (0-6, 0为周日)
     monthDays?: number[]; // 每月的哪几天 (1-31)
     monthlyRepeatMode?: MonthlyRepeatMode; // 每月重复方式：按日期/按星期
@@ -88,7 +91,7 @@ export class RepeatSettingsDialog {
     private startDate?: string; // 任务开始日期
 
     constructor(initialConfig?: RepeatConfig, onSaved?: (config: RepeatConfig) => void, startDate?: string) {
-        this.repeatConfig = initialConfig || {
+        this.repeatConfig = initialConfig ? { ...initialConfig } : {
             enabled: false,
             type: 'daily',
             interval: 1,
@@ -369,6 +372,7 @@ export class RepeatSettingsDialog {
                                 <option value="lunar-monthly" ${this.repeatConfig.type === 'lunar-monthly' ? 'selected' : ''}>${i18n("lunarMonthly")}</option>
                                 <option value="lunar-yearly" ${this.repeatConfig.type === 'lunar-yearly' ? 'selected' : ''}>${i18n("lunarYearly")}</option>
                                 <option value="ebbinghaus" ${this.repeatConfig.type === 'ebbinghaus' ? 'selected' : ''}>${i18n("ebbinghaus")}</option>
+                                <option value="after-completion" ${this.repeatConfig.type === 'after-completion' ? 'selected' : ''}>${i18n('repeatAfterCompletion')}</option>
                             </select>
                         </div>
 
@@ -379,6 +383,11 @@ export class RepeatSettingsDialog {
                                 <span>${i18n("every")}</span>
                                 <input type="number" id="repeatInterval" class="b3-text-field" min="1" max="99" value="${this.repeatConfig.interval || 1}" style="width: 60px; margin: 0 8px;">
                                 <span id="intervalUnit">${this.getIntervalUnit()}</span>
+                                <select id="completionRepeatUnit" class="b3-select" hidden aria-label="${i18n('repeatIntervalUnit')}">
+                                    ${(['day', 'week', 'month'] as const).map(unit => `
+                                        <option value="${unit}" ${(this.repeatConfig.completionUnit || 'day') === unit ? 'selected' : ''}>${i18n(unit)}</option>
+                                    `).join('')}
+                                </select>
                             </div>
                         </div>
 
@@ -462,7 +471,7 @@ export class RepeatSettingsDialog {
                                         <option value="false" ${this.repeatConfig.reminderSkipHolidays !== true ? 'selected' : ''}>${this.tr('reminderSkipWeekendNone', '不跳过')}</option>
                                     </select>
                                 </label>
-                                <label class="repeat-settings-skip-row">
+                                <label id="repeatSkippedDateActionRow" class="repeat-settings-skip-row">
                                     <span>${this.tr('repeatSkippedDateAction', '遇到跳过日期')}</span>
                                     <select id="repeatSkippedDateAction" class="b3-select">
                                         <option value="skip" ${this.repeatConfig.skippedDateAction !== 'postpone' ? 'selected' : ''}>${this.tr('repeatSkipCurrentCycle', '跳过本周期')}</option>
@@ -734,11 +743,17 @@ export class RepeatSettingsDialog {
         const endDateGroup = this.dialog.element.querySelector('#endDateGroup') as HTMLElement;
         const endCountGroup = this.dialog.element.querySelector('#endCountGroup') as HTMLElement;
         const intervalUnit = this.dialog.element.querySelector('#intervalUnit') as HTMLElement;
+        const completionRepeatUnit = this.dialog.element.querySelector('#completionRepeatUnit') as HTMLSelectElement;
+        const skippedDateActionRow = this.dialog.element.querySelector('#repeatSkippedDateActionRow') as HTMLElement;
 
         repeatOptions.style.display = this.repeatConfig.enabled ? 'block' : 'none';
         dialogContainer.style.height = this.repeatConfig.enabled ? 'min(600px, calc(100vh - 48px))' : 'auto';
 
         if (this.repeatConfig.enabled) {
+            const afterCompletion = this.repeatConfig.type === 'after-completion';
+            intervalUnit.hidden = afterCompletion;
+            completionRepeatUnit.hidden = !afterCompletion;
+            skippedDateActionRow.hidden = afterCompletion;
             // 更新间隔单位
             intervalUnit.textContent = this.getIntervalUnit();
 
@@ -837,7 +852,15 @@ export class RepeatSettingsDialog {
             this.repeatConfig.reminderSkipWeekendMode = normalizeReminderSkipWeekendMode(skipWeekendModeSelect?.value) || 'none';
             delete this.repeatConfig.reminderSkipWeekends;
             this.repeatConfig.reminderSkipHolidays = skipHolidaysSelect?.value === 'true';
-            this.repeatConfig.skippedDateAction = skippedDateActionSelect?.value === 'postpone' ? 'postpone' : 'skip';
+            if (this.repeatConfig.type === 'after-completion') {
+                const unitSelect = this.dialog.element.querySelector('#completionRepeatUnit') as HTMLSelectElement;
+                this.repeatConfig.completionUnit = unitSelect.value as CompletionRepeatUnit;
+                this.repeatConfig.interval = Math.min(99, Math.max(1, this.repeatConfig.interval));
+                this.repeatConfig.skippedDateAction = 'postpone';
+            } else {
+                delete this.repeatConfig.completionUnit;
+                this.repeatConfig.skippedDateAction = skippedDateActionSelect?.value === 'postpone' ? 'postpone' : 'skip';
+            }
 
             if (this.repeatConfig.type === 'weekly') {
                 // 收集星期选项

@@ -5842,7 +5842,8 @@ export default class ReminderPlugin extends Plugin {
             const rangeDays = Math.max(getDaysDifference(instanceStartDate, instanceEndDate) + 1, 1);
             const instances = generateRepeatInstances(reminder, instanceStartDate, instanceEndDate, Math.max(rangeDays * 2, 500), {
                 settings: this.settings,
-                holidayData
+                holidayData,
+                includePendingCompletionRepeat: true
             });
             const futureTimes: Date[] = [];
             const minRepeatInstanceDates = daysLimit > 0 ? 2 : 0;
@@ -5903,7 +5904,8 @@ export default class ReminderPlugin extends Plugin {
 
             // 已过发生日的实例不会进入上面的生成窗口，但仍可能设置了未来的指定日期提醒。
             // 从实例修改记录补充这些时间，完成或删除实例后不再排入系统通知。
-            for (const [originalDate, state] of Object.entries(reminder.repeat?.instances || {})) {
+            const legacyInstanceStates = reminder.repeat.type === 'after-completion' ? {} : (reminder.repeat.instances || {});
+            for (const [originalDate, state] of Object.entries(legacyInstanceStates)) {
                 const instanceState = state as any;
                 if (!instanceState || instanceState.deleted || instanceState.date === null ||
                     instanceState.completed || reminder.dailyCompletions?.[originalDate] ||

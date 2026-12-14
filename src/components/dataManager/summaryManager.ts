@@ -1,9 +1,10 @@
 import type { ReminderItem, Project, Habit } from "../../kernel/types";
-import { isRepeatInstanceCompleted } from "./repeatUtils";
+import { generateRepeatInstances, getRepeatDescription, isRepeatInstanceCompleted } from "./repeatUtils";
 import { ReminderManager } from "./reminderManager";
 import { ProjectManager } from "./projectManager";
 import { HabitManager } from "./habitManager";
 import { PomodoroManager, type PomodoroSession } from "./pomodoroRecord";
+import type { HolidayData } from "../../utils/reminderSkipDate";
 
 export interface TaskSummaryOptions {
     showPomodoro?: boolean;
@@ -56,13 +57,22 @@ function getWeekday(dateStr: string): number {
     return new Date(dateStr + "T00:00:00").getDay();
 }
 
-function expandRepeatInstances(reminder: ReminderItem, startDate: string, endDate: string): ReminderItem[] {
+function expandRepeatInstances(reminder: ReminderItem, startDate: string, endDate: string, options: { settings?: any; holidayData?: HolidayData }): ReminderItem[] {
     const repeat = (reminder as any).repeat;
     if (!repeat?.enabled || !repeat.type) {
         if (reminder.date >= startDate && reminder.date <= endDate) {
             return [reminder];
         }
         return [];
+    }
+
+    if (repeat.type === 'after-completion') {
+        return generateRepeatInstances(reminder, startDate, endDate, Number.MAX_SAFE_INTEGER, options).map(instance => ({
+            ...reminder,
+            ...instance,
+            id: instance.instanceId,
+            priority: instance.priority as ReminderItem['priority']
+        }));
     }
 
     const instances: ReminderItem[] = [];
@@ -133,6 +143,7 @@ function expandRepeatInstances(reminder: ReminderItem, startDate: string, endDat
 function formatRepeatLabel(reminder: ReminderItem): string {
     const repeat = (reminder as any).repeat;
     if (!repeat?.enabled || !repeat.type) return "";
+    if (repeat.type === 'after-completion') return getRepeatDescription(repeat);
 
     const typeLabels: Record<string, string> = {
         daily: "每天",
@@ -230,16 +241,19 @@ export class SummaryManager {
             });
         });
 
+        const completionRepeatOptions = Object.values(reminders).some(reminder => reminder.repeat?.enabled && reminder.repeat.type === 'after-completion')
+            ? { settings: this.plugin.settings, holidayData: await this.plugin.loadHolidayData() }
+            : {};
         for (const reminder of Object.values(reminders)) {
             const isRepeat = reminder.repeat?.enabled && reminder.repeat?.type;
             if (isRepeat) {
-                const instances = expandRepeatInstances(reminder, startDate, endDate);
+                const instances = expandRepeatInstances(reminder, startDate, endDate, completionRepeatOptions);
                 for (const instance of instances) {
                     const day = dayMap.get(instance.date);
                     if (!day) continue;
 
                     const projectName = instance.projectId ? await this.getProjectName(instance.projectId) : undefined;
-                    const isCompleted = isRepeatInstanceCompleted(reminder, instance.date);
+                    const isCompleted = reminder.repeat.type === 'after-completion' ? !!instance.completed : isRepeatInstanceCompleted(reminder, instance.date);
 
                     day.tasks.push({
                         id: instance.id,

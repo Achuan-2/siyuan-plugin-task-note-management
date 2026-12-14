@@ -31,7 +31,7 @@ import { CategoryManageDialog } from "../dialog/CategoryManageDialog";
 import { ProjectColorDialog } from "../dialog/ProjectColorDialog";
 import { PomodoroTimer } from "./PomodoroTimer";
 import { i18n } from "../../pluginInstance";
-import { generateRepeatInstances, getDaysDifference, addDaysToDate, resolveRepeatReminderTimes, getMonthlyWeekdayDate, getMonthlyWeekRules, parseReminderInstanceId, getRepeatInstanceOriginalKey, isRepeatInstanceCompleted, getRepeatInstanceCompletedTime, setRepeatInstanceCompletion, setRepeatInstanceOverride, patchRepeatInstanceState, deleteRepeatInstanceState, getRepeatInstanceState, getInstanceField } from "../dataManager/repeatUtils";
+import { generateRepeatInstances, getDaysDifference, addDaysToDate, resolveRepeatReminderTimes, getMonthlyWeekdayDate, getMonthlyWeekRules, parseReminderInstanceId, getRepeatInstanceOriginalKey, isRepeatInstanceCompleted, getRepeatInstanceCompletedTime, setRepeatInstanceCompletion, setRepeatInstanceOverride, patchRepeatInstanceState, deleteRepeatInstanceState, getRepeatInstanceState, getInstanceField, getRepeatDescription } from "../dataManager/repeatUtils";
 import { getAllReminders, isWritableSubscriptionType, saveReminders, loadHolidays, loadSubscriptions } from "../../utils/icsSubscription";
 import {
     applyTaskNoteMetadata,
@@ -7253,8 +7253,8 @@ export class CalendarView {
             const originalEvent = reminderData[originalId];
             const isAlreadyModified = !!getRepeatInstanceState(originalEvent, instanceDate);
 
-            // 如果实例已经被修改过,直接更新该实例,不再询问
-            if (isAlreadyModified) {
+            // 按完成日期重复只有一个待办实例，移动该实例时仍由实际完成日期决定下一次。
+            if (isAlreadyModified || originalEvent?.repeat?.type === 'after-completion') {
                 await this.updateSingleInstance(info, false);
                 return;
             }
@@ -7324,8 +7324,7 @@ export class CalendarView {
             const originalEvent = reminderData[originalId];
             const isAlreadyModified = !!getRepeatInstanceState(originalEvent, instanceDate);
 
-            // 如果实例已经被修改过,直接更新该实例,不再询问
-            if (isAlreadyModified) {
+            if (isAlreadyModified || originalEvent?.repeat?.type === 'after-completion') {
                 await this.updateSingleInstance(info, true);
                 return;
             }
@@ -8184,6 +8183,9 @@ export class CalendarView {
             }
 
             await saveReminders(this.plugin, reminderData);
+            if (reminder.repeat?.type === 'after-completion') {
+                await this.refreshRecurringMobileNotifications(reminderData, [reminderId]);
+            }
 
             const blockId = reminder.blockId;
             if (blockId) {
@@ -9091,7 +9093,8 @@ export class CalendarView {
 
                     // 处理被移动到当前视图范围内但原始日期不在范围内的实例
                     // 这些实例不会被 generateRepeatInstances 返回，因为它只检查符合重复规则的日期
-                    for (const originalDateKey of Object.keys(reminder.repeat?.instances || {})) {
+                    const legacyInstanceKeys = reminder.repeat.type === 'after-completion' ? [] : Object.keys(reminder.repeat.instances || {});
+                    for (const originalDateKey of legacyInstanceKeys) {
                         const state = getRepeatInstanceState(reminder, originalDateKey);
                         // 如果此实例已经被处理过，或是已删除状态，跳过
                         if (processedInstances.has(originalDateKey) || state?.deleted) {
@@ -11737,6 +11740,8 @@ export class CalendarView {
 
         try {
             switch (repeat.type) {
+                case 'after-completion':
+                    return getRepeatDescription(repeat);
                 case 'daily':
                     return repeat.interval === 1 ? i18n("dailyRepeat") : i18n("everyNDaysRepeat", { n: repeat.interval });
                 case 'weekly':

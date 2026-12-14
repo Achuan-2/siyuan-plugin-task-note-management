@@ -15,7 +15,7 @@ export interface RepeatInstance {
     time?: string;
     endDate?: string;
     endTime?: string;
-    reminderTimes?: Array<{ time: string, endTime?: string, note?: string }>; // 提醒时间列表
+    reminderTimes?: ReminderTimeConfig[]; // 提醒时间列表
     customReminderPreset?: string; // 提醒预设
     blockId?: string | null;
     docId?: string | null;
@@ -176,6 +176,11 @@ export function setRepeatInstanceCompletion(
 ): boolean {
     const state = ensureRepeatInstances(reminder);
     const existing = state[dateKey] || {};
+    if (completed && !existing.completed && reminder.repeat.type === 'after-completion') {
+        const { next } = getCompletionRepeatSchedule(reminder, reminder.repeat);
+        if (next?.key !== dateKey) return false;
+        if (next.date !== dateKey) existing.completionRepeatDate = next.date;
+    }
     let changed = false;
     if (existing.completed !== completed) {
         existing.completed = completed;
@@ -187,9 +192,12 @@ export function setRepeatInstanceCompletion(
             existing.completedTime = time;
             changed = true;
         }
-    } else if (existing.completedTime !== undefined) {
-        delete existing.completedTime;
-        changed = true;
+    } else {
+        delete existing.completionRepeatDate;
+        if (existing.completedTime !== undefined) {
+            delete existing.completedTime;
+            changed = true;
+        }
     }
     existing.modifiedAt = getLocalDateString(new Date());
     state[dateKey] = existing;
@@ -218,7 +226,9 @@ export function excludeRepeatInstance(reminder: any, dateKey: string, options: {
     if (!reminder.repeat) reminder.repeat = {};
     if (!Array.isArray(reminder.repeat.excludeDates)) reminder.repeat.excludeDates = [];
     if (!reminder.repeat.excludeDates.includes(dateKey)) reminder.repeat.excludeDates.push(dateKey);
-    if (options.clearState) deleteRepeatInstanceState(reminder, dateKey);
+    if (options.clearState && !(reminder.repeat.type === 'after-completion' && isRepeatInstanceCompleted(reminder, dateKey))) {
+        deleteRepeatInstanceState(reminder, dateKey);
+    }
 }
 
 // ===================== 统一 repeat.instances 操作 helper 结束 =====================
@@ -426,6 +436,47 @@ function getMonthlyWeekOrderText(order: number): string {
     }
 }
 
+function addCompletionRepeatInterval(date: string, repeat: RepeatConfig): string {
+    const interval = Math.max(1, Math.min(99, Math.trunc(Number(repeat.interval) || 1)));
+    if (repeat.completionUnit !== 'month') {
+        return addDaysToDate(date, repeat.completionUnit === 'week' ? interval * 7 : interval);
+    }
+
+    const nextDate = new Date(`${date}T00:00:00`);
+    const day = nextDate.getDate();
+    nextDate.setDate(1);
+    nextDate.setMonth(nextDate.getMonth() + interval);
+    nextDate.setDate(Math.min(day, new Date(nextDate.getFullYear(), nextDate.getMonth() + 1, 0).getDate()));
+    return getLocalDateString(nextDate);
+}
+
+function getCompletionRepeatSchedule(reminder: any, repeat: RepeatConfig) {
+    const states = repeat.instances || {};
+    const completed = Object.entries(states).filter(([, state]) => state?.completed);
+    const excluded = new Set(repeat.excludeDates || []);
+    if (!reminder.date || (repeat.endType === 'count' && repeat.endCount && completed.length >= repeat.endCount)) {
+        return { completed, excluded, next: null };
+    }
+
+    let lastCompletionDate = '';
+    for (const [key, state] of completed) {
+        const date = state.completedTime?.slice(0, 10) || state.date || state.completionRepeatDate || key;
+        if (date > lastCompletionDate) lastCompletionDate = date;
+    }
+
+    let date = lastCompletionDate ? addCompletionRepeatInterval(lastCompletionDate, repeat) : reminder.date;
+    while (/^\d{4}-\d{2}-\d{2}$/.test(date) && !(repeat.endType === 'date' && repeat.endDate && date > repeat.endDate)) {
+        // 提前完成时，下一次发生日可能已被历史实例用作 ID。保留发生日并分配空闲的日期键。
+        let key = date;
+        while (states[key]?.completed) key = addDaysToDate(key, 1);
+        if (!excluded.has(key) && !states[key]?.deleted && states[key]?.date !== null) {
+            return { completed, excluded, next: { key, date } };
+        }
+        date = addCompletionRepeatInterval(date, repeat);
+    }
+    return { completed, excluded, next: null };
+}
+
 /**
  * 生成重复事件实例
  */
@@ -434,7 +485,7 @@ export function generateRepeatInstances(
     startDate: string,
     endDate: string,
     maxInstances: number = 100,
-    options: { settings?: any; holidayData?: HolidayData } = {}
+    options: { settings?: any; holidayData?: HolidayData; includePendingCompletionRepeat?: boolean } = {}
 ): RepeatInstance[] {
     if (!reminder.repeat?.enabled || !reminder.repeat.type) {
         return [];
@@ -442,6 +493,7 @@ export function generateRepeatInstances(
 
     const instances: RepeatInstance[] = [];
     const repeatConfig = reminder.repeat;
+    const afterCompletion = repeatConfig.type === 'after-completion';
 
     // 对于农历重复任务，如果没有设置 reminder.date，使用 startDate 作为起始日期
     // 对于其他类型的重复任务，必须有 reminder.date
@@ -477,9 +529,10 @@ export function generateRepeatInstances(
     const generatedInstanceKeys = new Set<string>();
     const resolveOccurrenceDate = (originalDate: string, state?: RepeatInstanceState): string | null => {
         if (state?.deleted || state?.date === null) return null;
-        if (repeatConfig.skippedDateAction !== 'postpone' || hasInstanceField(state, 'date')) {
-            return originalDate;
+        if (hasInstanceField(state, 'date')) {
+            return afterCompletion ? state.date || originalDate : originalDate;
         }
+        if (repeatConfig.skippedDateAction !== 'postpone' && !afterCompletion) return originalDate;
 
         // 实例 ID 始终使用原周期日期；仅移动显示和提醒日期，不改变后续周期的基准。
         // 一年内仍没有可用日时停止查找，避免异常配置导致无限循环。
@@ -565,7 +618,31 @@ export function generateRepeatInstances(
         };
     };
 
-    while (currentDate <= endDateObj && instanceCount < maxInstances) {
+    if (afterCompletion) {
+        const { completed, excluded, next } = getCompletionRepeatSchedule(reminder, repeatConfig);
+        const inRange = (date: string) => date >= startDate && date <= endDate;
+        for (const [key, state] of completed) {
+            if (excluded.has(key)) continue;
+            const date = resolveOccurrenceDate(state.completionRepeatDate || key, state);
+            if (!date || !inRange(date)) continue;
+            const instance = buildInstance(key, date, state);
+            if (instance) instances.push(instance);
+        }
+        if (next && maxInstances > 0) {
+            const state = instancesMap[next.key];
+            const date = resolveOccurrenceDate(next.date, state);
+            const withinEndDate = repeatConfig.endType !== 'date' || !repeatConfig.endDate || (date && date <= repeatConfig.endDate);
+            if (date && withinEndDate && (inRange(date) || options.includePendingCompletionRepeat)) {
+                const instance = buildInstance(next.key, date, state);
+                if (instance) {
+                    if (options.includePendingCompletionRepeat) instances.length = Math.min(instances.length, maxInstances - 1);
+                    instances.push(instance);
+                }
+            }
+        }
+    }
+
+    while (!afterCompletion && currentDate <= endDateObj && instanceCount < maxInstances) {
         const currentDateStr = getLocalDateString(currentDate); // 使用本地日期字符串
 
         // 结束条件仍按原周期日期判断，顺延不会改变下一个周期。
@@ -598,7 +675,7 @@ export function generateRepeatInstances(
     }
 
     Object.entries(instancesMap).forEach(([originalDateKey, state]) => {
-        if (!state?.preservedFromSeriesEdit || generatedInstanceKeys.has(originalDateKey) || state?.deleted) {
+        if (afterCompletion || !state?.preservedFromSeriesEdit || generatedInstanceKeys.has(originalDateKey) || state?.deleted) {
             return;
         }
         if (excludeDates.includes(originalDateKey)) {
@@ -622,7 +699,7 @@ export function generateRepeatInstances(
         return a.instanceId.localeCompare(b.instanceId);
     });
 
-    return instances;
+    return afterCompletion ? instances.slice(0, Math.max(maxInstances, 0)) : instances;
 }
 
 /**
@@ -647,6 +724,14 @@ export function generateRepeatInstancesWithFutureGuarantee(
         maxAttempts = 5,
         startDate: requestedStartDate
     } = options;
+    if (reminder.repeat?.type === 'after-completion') {
+        const historyStart = new Date(`${requestedStartDate || today}T00:00:00`);
+        historyStart.setDate(1);
+        historyStart.setMonth(historyStart.getMonth() - 1);
+        return generateRepeatInstances(reminder, getLocalDateString(historyStart), '9999-12-31', Number.MAX_SAFE_INTEGER, {
+            settings, holidayData, includePendingCompletionRepeat: true
+        });
+    }
     let monthsToAdd = isLunarRepeat
         ? 14
         : reminder.repeat?.type === 'yearly'
@@ -932,6 +1017,13 @@ export function getRepeatDescription(repeatConfig: RepeatConfig): string {
     const interval = repeatConfig.interval || 1;
 
     switch (repeatConfig.type) {
+        case 'after-completion': {
+            const unit = repeatConfig.completionUnit || 'day';
+            const frequencyKeys = { day: ['freqDaily', 'everyNDays'], week: ['everyWeek', 'everyNWeeks'], month: ['everyMonth', 'everyNMonths'] };
+            const frequency = i18n(frequencyKeys[unit][interval === 1 ? 0 : 1], { n: String(interval) });
+            description = i18n('repeatAfterCompletionFrequency', { frequency });
+            break;
+        }
         case 'daily':
             description = interval === 1 ? i18n("freqDaily") : i18n("everyNDays", { n: interval.toString() });
             break;

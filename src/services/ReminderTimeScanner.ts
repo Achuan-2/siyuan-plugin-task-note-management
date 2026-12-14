@@ -216,15 +216,16 @@ export class ReminderTimeScanner {
                     const instancesEnd = lookAheadDays ? addDaysToDate(today, lookAheadDays) : today;
                     let instances = generateRepeatInstances(reminderObj, instancesStart, instancesEnd, Math.max(100, lookBackDays + lookAheadDays + 1), {
                         settings: this.host.settings,
-                        holidayData
+                        holidayData,
+                        includePendingCompletionRepeat: true
                     });
+                    const legacyInstanceStates = reminderObj.repeat.type === 'after-completion' ? {} : (reminderObj.repeat.instances || {});
 
                     // 额外处理：如果存在 repeat.instances，将那些被修改后日期落在扫描窗口内的实例也加入检查。
                     // 情形：原始实例键（例如 2025-12-01）被修改为另一个日期（例如 2025-12-05），当目标日期在扫描范围内时
                     // generateRepeatInstances 可能不会基于原始键生成该实例，因此需要显式加入被移动的实例。
                     try {
-                        const instStates = reminderObj.repeat?.instances || {};
-                        for (const [origKey, state] of Object.entries(instStates)) {
+                        for (const [origKey, state] of Object.entries(legacyInstanceStates)) {
                             try {
                                 if (!state || typeof state !== 'object') continue;
                                 const stateObj = state as any;
@@ -360,8 +361,7 @@ export class ReminderTimeScanner {
                     // 额外扫描 repeat.instances：处理实例级自定义提醒中的“指定日期”（可前可后），
                     // 以及“提前 x 天”等相对提醒。只要实例未完成，即使实例发生日不是今天，也应在提醒日当天触发。
                     try {
-                        const instStates = reminderObj.repeat?.instances || {};
-                        for (const [origKey, state] of Object.entries(instStates)) {
+                        for (const [origKey, state] of Object.entries(legacyInstanceStates)) {
                             try {
                                 if (!state || typeof state !== 'object') continue;
                                 const stateObj = state as any;

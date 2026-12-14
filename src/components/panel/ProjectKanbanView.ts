@@ -4275,7 +4275,8 @@ export class ProjectKanbanView {
                 try {
                     repeatInstances = generateRepeatInstances(r, rangeStart, rangeEnd, 100, {
                         settings,
-                        holidayData
+                        holidayData,
+                        includePendingCompletionRepeat: true
                     })
                         .filter((instance: any) => !shouldSkipReminderOnDate(
                             { ...r, ...instance, repeat: r.repeat },

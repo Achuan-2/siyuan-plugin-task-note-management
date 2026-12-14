@@ -489,7 +489,20 @@ export async function exportIcsFile(
 
         const events: any[] = [];
 
-        const reminderMap: { [id: string]: any } = reminders;
+        const reminderMap: { [id: string]: any } = {};
+        for (const [id, reminder] of Object.entries(reminders) as [string, any][]) {
+            if (!reminder.repeat?.enabled || reminder.repeat.type !== 'after-completion') {
+                reminderMap[id] = reminder;
+                continue;
+            }
+            // ICS 只能导出已确定日期的实例，之后的日期要等实际完成时才能确定。
+            const instances = generateRepeatInstances(reminder, '0001-01-01', '9999-12-31', Number.MAX_SAFE_INTEGER, { settings, holidayData });
+            const primary = instances.find(instance => !instance.completed) || instances[instances.length - 1];
+            for (const instance of instances) {
+                const instanceId = instance === primary ? id : instance.instanceId;
+                reminderMap[instanceId] = { ...reminder, ...instance, id: instanceId, repeat: undefined };
+            }
+        }
         const rootIds = Object.keys(reminderMap).filter(i => !reminderMap[i].parentId);
 
         for (const id of rootIds) {

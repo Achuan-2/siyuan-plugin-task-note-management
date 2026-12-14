@@ -1,7 +1,7 @@
 import { getMonthlyWeekRules } from './monthlyRepeat';
 
 export function buildRRuleFromRepeat(repeat: any): string | null {
-    if (!repeat || !repeat.enabled) return null;
+    if (!repeat?.enabled || repeat.type === 'after-completion') return null;
     const parts: string[] = [];
     const type = repeat.type || 'daily';
     switch (type) {
