@@ -1,3 +1,17 @@
+## v7.3.4 / 20261214
+
+- 📋 项目看板
+  - 修复修改任务日期后筛选结果没有立即更新的问题。例如，在「今天」筛选下把任务改到明天，卡片会自动从当前列表移除。
+- 📝 任务侧栏
+  - 修复从编辑器拖入一个或多个块创建任务后，卡片要手动刷新才显示的问题。符合当前筛选的任务会自动显示。
+
+---
+
+- 📋 Project boards
+  - Fixed date filters failing to update immediately after a task's date changes. For example, moving a task to tomorrow now removes its card from the Today view automatically.
+- 📝 Task sidebar
+  - Fixed tasks created by dragging one or more blocks from the editor requiring a manual refresh to appear. Tasks that match the current filters now appear automatically.
+
 ## v7.3.3 / 20261212
 
 - 🔄 滴答清单与数据同步
