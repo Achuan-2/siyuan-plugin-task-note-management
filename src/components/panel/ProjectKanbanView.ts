@@ -138,6 +138,7 @@ export class ProjectKanbanView {
     private sortButton: HTMLButtonElement;
     private doneSortButton: HTMLButtonElement;
     private isLoading: boolean = false;
+    private reloadTasksRequested = false;
     private searchKeyword: string = '';
     private searchInput: HTMLInputElement;
     private collapsedTasks: Set<string> = new Set();
@@ -3326,7 +3327,12 @@ export class ProjectKanbanView {
     }
 
     private async loadTasks() {
-        if (this.disposed || this.isLoading) return;
+        if (this.disposed) return;
+        if (this.isLoading) {
+            // 当前加载可能已读取旧快照，结束后再处理期间收到的刷新请求。
+            this.reloadTasksRequested = true;
+            return;
+        }
 
         this.mobileTaskDrag?.cancel();
         this.isLoading = true;
@@ -4062,7 +4068,16 @@ export class ProjectKanbanView {
             showMessage(i18n("loadTasksFailed"));
         } finally {
             this.isLoading = false;
+            if (this.reloadTasksRequested) {
+                this.reloadTasksRequested = false;
+                await this.loadTasks();
+            }
         }
+    }
+
+    private async refreshAfterDateChange() {
+        this.dispatchReminderUpdate(true);
+        await this.loadTasks();
     }
 
     /**
@@ -8759,42 +8774,12 @@ export class ProjectKanbanView {
             onTimeClick: (task: any, e: MouseEvent) => {
                 const isEditable = !task.isSubscribed || (isWritableSubscriptionType(task.subscriptionType) && task.caldavEditable);
                 if (isEditable) {
-                    const getOriginalInstanceDate = () =>
-                        (task.id && task.id.includes('_')) ? task.id.split('_').pop()! : task.date;
-                    const originalInstanceDate = getOriginalInstanceDate();
                     openQuickDateEditDialog({
                         plugin: this.plugin,
                         targetTask: task,
                         onlyThisInstance: !!task.isRepeatInstance,
                         eventSource: this.kanbanInstanceId,
-                        onSaved: async (savedTask?: any) => {
-                            if (savedTask) {
-                                if (task.isRepeatInstance && task.originalId) {
-                                    if (this.reminderData && this.reminderData[task.originalId]) {
-                                        const originalReminder = this.reminderData[task.originalId];
-                                        patchRepeatInstanceState(originalReminder, originalInstanceDate, {
-                                            date: savedTask.date,
-                                            time: savedTask.time,
-                                            endDate: savedTask.endDate,
-                                            endTime: savedTask.endTime
-                                        });
-                                    }
-                                } else if (this.reminderData) {
-                                    const targetId = task.isRepeatInstance ? task.originalId : task.id;
-                                    if (this.reminderData[targetId]) {
-                                        this.reminderData[targetId] = {
-                                            ...this.reminderData[targetId],
-                                            date: savedTask.date,
-                                            time: savedTask.time,
-                                            endDate: savedTask.endDate,
-                                            endTime: savedTask.endTime
-                                        };
-                                    }
-                                }
-                            }
-                            this.dispatchReminderUpdate(true);
-                            await this.loadTasks();
-                        }
+                        onSaved: () => this.refreshAfterDateChange()
                     });
                 }
             },
@@ -9719,20 +9704,20 @@ export class ProjectKanbanView {
         menu.addSeparator();
         // Helper: quick date submenu items (快速调整日期)
         const createQuickDateMenuItems = (targetTask: any, onlyThisInstance: boolean = false) => {
-            const items: any[] = [];
-            const todayStr = getLogicalDateString();
-            const tomorrowStr = getRelativeDateString(1);
-            const dayAfterStr = getRelativeDateString(2);
-            const nextWeekStr = getRelativeDateString(7);
-            const isSpanningTask = !!(targetTask.date && targetTask.endDate && targetTask.endDate !== targetTask.date);
-
+            const isInstance = targetTask.isRepeatInstance && onlyThisInstance;
             const getOriginalInstanceDate = () =>
                 (targetTask.id && targetTask.id.includes('_')) ? targetTask.id.split('_').pop()! : targetTask.date;
+            const saveDateChange = async (reminderData: any) => {
+                // 看板从已保存的数据重新筛选，当前修改的草稿要先提交。
+                await saveReminders(this.plugin, reminderData);
+                await this.refreshAfterDateChange();
+                showMessage(i18n(isInstance ? "instanceTimeUpdated" : "operationSuccessful"));
+            };
 
             const applyStartDate = async (newDate: string | null) => {
                 try {
                     const reminderData = await this.getReminders();
-                    if (targetTask.isRepeatInstance && onlyThisInstance) {
+                    if (isInstance) {
                         const originalInstanceDate = getOriginalInstanceDate();
                         const originalReminder = reminderData[targetTask.originalId];
                         if (!originalReminder) {
@@ -9750,15 +9735,6 @@ export class ProjectKanbanView {
                             }
                             patchRepeatInstanceState(originalReminder, originalInstanceDate, patch);
                         }
-
-                        await this.loadTasks();
-                        showMessage(i18n("instanceTimeUpdated") || "实例时间已更新");
-
-                        saveReminders(this.plugin, reminderData).then(() => {
-                            this.dispatchReminderUpdate(true);
-                        }).catch(err => {
-                            console.error("Failed to save instance date:", err);
-                        });
                     } else {
                         const targetId = targetTask.isRepeatInstance ? targetTask.originalId : targetTask.id;
                         const reminder = reminderData[targetId];
@@ -9782,16 +9758,8 @@ export class ProjectKanbanView {
                                 reminder.endDate = addDaysToDate(newDate, span);
                             }
                         }
-
-                        await this.loadTasks();
-                        showMessage(i18n("operationSuccessful"));
-
-                        saveReminders(this.plugin, reminderData).then(() => {
-                            this.dispatchReminderUpdate(true);
-                        }).catch(err => {
-                            console.error("Failed to save date:", err);
-                        });
                     }
+                    await saveDateChange(reminderData);
                 } catch (err) {
                     console.error("Failed to quickly adjust date:", err);
                     showMessage(i18n("operationFailed"));
@@ -9801,7 +9769,7 @@ export class ProjectKanbanView {
             const applyEndDate = async (newDate: string) => {
                 try {
                     const reminderData = await this.getReminders();
-                    if (targetTask.isRepeatInstance && onlyThisInstance) {
+                    if (isInstance) {
                         const originalInstanceDate = getOriginalInstanceDate();
                         const originalReminder = reminderData[targetTask.originalId];
                         if (!originalReminder) {
@@ -9818,15 +9786,6 @@ export class ProjectKanbanView {
                         } else {
                             setRepeatInstanceOverride(originalReminder, originalInstanceDate, 'endDate', newDate);
                         }
-
-                        await this.loadTasks();
-                        showMessage(i18n("instanceTimeUpdated") || "实例时间已更新");
-
-                        saveReminders(this.plugin, reminderData).then(() => {
-                            this.dispatchReminderUpdate(true);
-                        }).catch(err => {
-                            console.error("Failed to save instance end date:", err);
-                        });
                     } else {
                         const targetId = targetTask.isRepeatInstance ? targetTask.originalId : targetTask.id;
                         const reminder = reminderData[targetId];
@@ -9842,16 +9801,8 @@ export class ProjectKanbanView {
                         } else {
                             reminder.endDate = newDate;
                         }
-
-                        await this.loadTasks();
-                        showMessage(i18n("operationSuccessful"));
-
-                        saveReminders(this.plugin, reminderData).then(() => {
-                            this.dispatchReminderUpdate(true);
-                        }).catch(err => {
-                            console.error("Failed to save end date:", err);
-                        });
                     }
+                    await saveDateChange(reminderData);
                 } catch (err) {
                     console.error("Failed to quickly adjust end date:", err);
                     showMessage(i18n("operationFailed"));
@@ -9865,35 +9816,7 @@ export class ProjectKanbanView {
                 eventSource: this.kanbanInstanceId,
                 onApplyStartDate: applyStartDate,
                 onApplyEndDate: applyEndDate,
-                onSaved: async (savedTask?: any) => {
-                    if (savedTask) {
-                        if (targetTask.isRepeatInstance && onlyThisInstance && targetTask.originalId) {
-                            const originalInstanceDate = getOriginalInstanceDate();
-                            if (this.reminderData && this.reminderData[targetTask.originalId]) {
-                                const originalReminder = this.reminderData[targetTask.originalId];
-                                patchRepeatInstanceState(originalReminder, originalInstanceDate, {
-                                    date: savedTask.date,
-                                    time: savedTask.time,
-                                    endDate: savedTask.endDate,
-                                    endTime: savedTask.endTime
-                                });
-                            }
-                        } else if (this.reminderData) {
-                            const targetId = targetTask.isRepeatInstance ? targetTask.originalId : targetTask.id;
-                            if (this.reminderData[targetId]) {
-                                this.reminderData[targetId] = {
-                                    ...this.reminderData[targetId],
-                                    date: savedTask.date,
-                                    time: savedTask.time,
-                                    endDate: savedTask.endDate,
-                                    endTime: savedTask.endTime
-                                };
-                            }
-                        }
-                    }
-                    this.dispatchReminderUpdate(true);
-                    await this.loadTasks();
-                }
+                onSaved: () => this.refreshAfterDateChange()
             });
         };
 
@@ -12045,6 +11968,12 @@ export class ProjectKanbanView {
                         this.reminderData = null;
                         await this.queueLoadTasks();
                         this.dispatchReminderUpdate(true);
+                        return;
+                    }
+
+                    if (this.selectedDateFilters.size > 0 && !this.selectedDateFilters.has('all') &&
+                        ['date', 'time', 'endDate', 'endTime'].some(field => taskToEdit[field] !== savedTask[field])) {
+                        await this.refreshAfterDateChange();
                         return;
                     }
 

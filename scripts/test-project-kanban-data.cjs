@@ -43,22 +43,74 @@ const code = ts.transpileModule(`${persistence}\n${repeatHelpers}\nclass Board {
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
 }).outputText;
 
-function coldBoardFixture({ linkedHabit = false } = {}) {
-    const compiled = ts.transpileModule(`class Board { ${extract('src/components/panel/ProjectKanbanView.ts', 'ProjectKanbanView', [
-        'loadTasks', 'loadTaskPomodoroStats', 'refreshInitialPomodoroStats',
-    ])} }`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-    const Board = new Function('getLogicalDateString', 'showMessage', compiled + ';return Board;')(
-        () => '2026-11-22', message => assert.fail(message),
-    );
+const filterToday = '2026-11-22';
+const filterTomorrow = '2026-11-23';
+
+function coldBoardFixture({ linkedHabit = false, initialTasks } = {}) {
+    const boardMethods = extract('src/components/panel/ProjectKanbanView.ts', 'ProjectKanbanView', [
+        'loadTasks', 'loadTaskPomodoroStats', 'refreshInitialPomodoroStats', 'refreshAfterDateChange',
+        'showTaskContextMenu', 'editTask',
+    ]);
+    const quickDateMenu = extract('src/components/menu/QuickDateMenu.ts', null, ['buildQuickDateMenuItems', 'openQuickDateEditDialog']);
+    const compiled = ts.transpileModule(`${quickDateMenu}\nclass Board { ${boardMethods} }`, {
+        compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+    }).outputText;
+    let menuItems, saveFromDialog;
+    const messages = [];
+    const formatDate = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    const addDaysToDate = (date, days) => {
+        const value = new Date(`${date}T12:00:00`);
+        value.setDate(value.getDate() + days);
+        return formatDate(value);
+    };
+    const projectManager = { getProjectTags: async () => [], getProjectCustomGroups: async () => [] };
+    const dependencies = {
+        Date: class extends Date {
+            constructor(...args) { super(...(args.length ? args : [`${filterToday}T12:00:00`])); }
+        },
+        Menu: class {
+            constructor() { menuItems = []; }
+            addItem(item) { menuItems.push(item); }
+            addSeparator() {}
+            open() {}
+        },
+        QuickReminderDialog: class {
+            constructor(_date, _time, callback, _slot, options) { saveFromDialog = options.onSaved || callback; }
+            show() {}
+        },
+        require: () => ({ ProjectManager: { getInstance: () => projectManager } }),
+        i18n: key => key,
+        showMessage: message => {
+            assert.notEqual(message, 'loadTasksFailed');
+            messages.push(message);
+        },
+        getLogicalDateString: () => filterToday,
+        getLocalDateTimeString: formatDate,
+        getRelativeDateString: days => addDaysToDate(filterToday, days),
+        addDaysToDate,
+        compareDateStrings: (first, second) => String(first ?? '').localeCompare(String(second ?? '')),
+        createStatusMenuIcon: () => '',
+        saveReminders: (plugin, data) => plugin.saveReminderData(data),
+    };
+    const Board = new Function(...Object.keys(dependencies), compiled + ';return Board;')(...Object.values(dependencies));
     let resolveHistory;
     let ready = false;
     const history = new Promise(resolve => { resolveHistory = resolve; });
     const renders = [];
     const habit = { id: 'habit', title: 'Habit' };
     let habitReads = 0;
+    let storedTasks = initialTasks || {
+        task: { id: 'task', projectId: 'project', kanbanStatus: 'doing', linkedHabitId: linkedHabit ? 'habit' : undefined },
+    };
     const board = Object.assign(new Board(), {
         projectId: 'project', kanbanMode: 'status', kanbanStatuses: [{ id: 'doing' }],
-        plugin: { loadHabitData: async () => { habitReads++; return { habit }; } },
+        projectManager,
+        plugin: {
+            settings: { pomodoroDirectStart: true },
+            loadHabitData: async () => { habitReads++; return { habit }; },
+            loadProjectData: async () => ({}),
+            saveReminderData: async data => { storedTasks = clone(data); },
+        },
         pomodoroRecordManager: {
             isReady: () => ready,
             initialize: () => history,
@@ -70,12 +122,16 @@ function coldBoardFixture({ linkedHabit = false } = {}) {
             },
         },
         captureScrollState() {}, refreshReminderSkipDateContext() {}, buildMilestoneMap() {}, sortTasks() {},
-        async getReminders() {
-            return { task: { id: 'task', projectId: 'project', kanbanStatus: 'doing', linkedHabitId: linkedHabit ? 'habit' : undefined } };
-        },
+        async getReminders() { return clone(storedTasks); },
         isProjectInCurrentView: projectId => projectId === 'project',
+        isTaskInCurrentView: task => task.projectId === 'project',
         filterArchivedGroupTasks: tasks => tasks,
+        isAbandonedStatus: () => false,
         getTaskStatus: task => task.kanbanStatus,
+        getTaskLogicalDate: date => date,
+        getTaskRealProjectId: task => task.projectId,
+        buildTaskTagMenuItems: () => [],
+        dispatchReminderUpdate() {},
         toViewTask: task => task,
         completedSubtaskCollapse: { sync() {} },
         taskCollapseOverrides: new Map(),
@@ -85,7 +141,13 @@ function coldBoardFixture({ linkedHabit = false } = {}) {
         async renderKanban() { renders.push(clone(this.tasks)); },
     });
     return {
-        board, renders, habit, habitReads: () => habitReads,
+        board, renders, messages, habit, habitReads: () => habitReads,
+        menuItems: () => menuItems,
+        async saveDialogDate(date) {
+            const saved = { ...storedTasks.task, date };
+            await board.plugin.saveReminderData({ ...storedTasks, task: saved });
+            await saveFromDialog(saved);
+        },
         finishHistory: () => { ready = true; resolveHistory(); },
     };
 }
@@ -120,6 +182,59 @@ test('关联习惯在首屏可用，关闭看板后番茄统计结束也不会�
     }
     await new Promise(setImmediate);
     assert.equal(fixture.renders.length, 1);
+});
+
+async function dateFilterFixture(filter = 'today', endDate) {
+    const fixture = coldBoardFixture({ initialTasks: {
+        task: { id: 'task', projectId: 'project', kanbanStatus: 'doing', date: filterToday, endDate },
+    } });
+    const { board, renders } = fixture;
+    fixture.finishHistory();
+    board.selectedDateFilters.add(filter);
+    await board.loadTasks();
+    assert.deepEqual(renders.at(-1).map(task => task.id), ['task']);
+    await board.showTaskContextMenu({ clientX: 0, clientY: 0 }, board.tasks[0]);
+    return { ...fixture, quickDates: fixture.menuItems().find(item => item.label === 'quickReschedule').submenu };
+}
+
+test('看板筛选今天时，右键移至明天在保存后立即移除任务', async () => {
+    const { board, renders, quickDates } = await dateFilterFixture();
+    await quickDates.find(item => item.icon === 'iconTNTomorrow').click();
+    assert.equal((await board.getReminders()).task.date, filterTomorrow);
+    assert.deepEqual(renders.at(-1), []);
+});
+
+test('看板筛选明天时，缩短跨日任务的结束日期后立即移除任务', async () => {
+    const { board, renders, quickDates } = await dateFilterFixture('tomorrow', filterTomorrow);
+    const endDates = quickDates.find(item => item.label === 'adjustEndDate').submenu;
+    await endDates.find(item => item.icon === 'iconTNToday').click();
+    assert.equal((await board.getReminders()).task.endDate, filterToday);
+    assert.deepEqual(renders.at(-1), []);
+});
+
+test('看板快捷改期保存失败时保留原筛选结果并提示失败', async () => {
+    const { board, renders, messages, quickDates } = await dateFilterFixture();
+    board.plugin.saveReminderData = async () => { throw new Error('save conflict'); };
+    await quickDates.find(item => item.icon === 'iconTNTomorrow').click();
+    assert.deepEqual(messages, ['operationFailed']);
+    assert.deepEqual(renders.at(-1).map(task => task.date), [filterToday]);
+});
+
+test('完整编辑改期遇到旧快照正在加载时，加载结束后重新应用日期筛选', async () => {
+    const { board, renders, saveDialogDate } = await dateFilterFixture();
+    await board.editTask(board.tasks[0]);
+    let releaseLoad;
+    board.yieldToMainThread = () => new Promise(resolve => { releaseLoad = resolve; });
+    const oldLoad = board.loadTasks();
+    await new Promise(setImmediate);
+    board.yieldToMainThread = async () => {};
+    try {
+        await saveDialogDate(filterTomorrow);
+    } finally {
+        releaseLoad();
+        await oldLoad;
+    }
+    assert.deepEqual(renders.at(-1), []);
 });
 
 function sortFixture() {
@@ -728,6 +843,7 @@ function fixture(initial) {
     function board(projectId, visibleProjects = [projectId]) {
         return Object.assign(new Board(), {
             plugin, projectId, kanbanInstanceId: `board-${projectId}`, tasks: [], reminderData: null, canCreateTask: true,
+            selectedDateFilters: new Set(),
             projectManager: { async getProjectKanbanStatuses() {
                 return ['doing', 'todo', 'waiting', 'completed'].map(id => ({ id }));
             } },
