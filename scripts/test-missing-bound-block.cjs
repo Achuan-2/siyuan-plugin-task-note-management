@@ -10,7 +10,7 @@ const compile = source => ts.transpileModule(source, {
 const blockId = '20261114123456-abcdefg';
 const apiCode = compile(fs.readFileSync(path.join(__dirname, '../src/api.ts'), 'utf8'));
 
-function fixture() {
+function fixture(responses = {}) {
     const calls = [], messages = [];
     let block = null, failure = null;
     const data = { task: { id: 'task', blockId, title: '保留任务', pomodoroCount: 3 } };
@@ -22,7 +22,7 @@ function fixture() {
                 calls.push({ url, data, process });
                 const result = url === '/api/query/sql'
                     ? { code: 0, data: block ? [block] : [] }
-                    : failure || { code: 0, data: {} };
+                    : failure || { code: 0, data: responses[url] ?? {} };
                 if (process !== false && result.code !== 0) messages.push(result.msg);
                 return result;
             },
@@ -42,9 +42,31 @@ function fixture() {
 test('绑定块已删除时不写属性、不读取 Markdown，也不删除任务或清空绑定', async () => {
     const f = fixture(), original = structuredClone(f.data);
     await f.api.updateBindBlockAtrrs(blockId, f.plugin);
-    assert.deepEqual(f.calls.map(call => call.url), ['/api/query/sql']);
+    assert.deepEqual(f.calls.map(call => call.url), ['/api/query/sql', '/api/block/getBlockInfo']);
     assert.deepEqual(f.data, original);
     assert.deepEqual(f.messages, []);
+});
+
+test('已解锁加密笔记本从所属笔记本的索引读取块并同步绑定属性', async () => {
+    const notebook = '20261114123456-noteb00';
+    const rootId = '20261114123456-root000';
+    const f = fixture({
+        '/api/block/getBlockInfo': { box: notebook, rootID: rootId },
+        '/api/search/fullTextSearchBlock': {
+            blocks: [{ id: blockId, box: notebook, rootID: rootId, type: 'NodeParagraph', content: 'A &amp; B' }],
+        },
+    });
+
+    const block = await f.api.getReminderBlockByID(blockId);
+    assert.equal(block.root_id, rootId);
+    assert.equal(block.content, 'A & B');
+    const search = f.calls.find(call => call.url === '/api/search/fullTextSearchBlock');
+    assert.equal(search.data.notebook, notebook);
+
+    await f.api.updateBindBlockAtrrs(blockId, f.plugin);
+    const write = f.calls.find(call => call.url === '/api/attr/setBlockAttrs');
+    assert.equal(write.data.id, blockId);
+    assert.equal(write.data.attrs['custom-bind-reminders'], 'task');
 });
 
 test('失效块恢复后重新同步，不缓存永久缺失状态', async () => {

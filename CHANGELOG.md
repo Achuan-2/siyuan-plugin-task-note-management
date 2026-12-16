@@ -1,3 +1,21 @@
+## v7.3.5 / 20261216
+
+- 🔁 重复任务
+  - 新增「按完成日期」重复方式，支持按天、周或月设置间隔。逾期任务会保留为待办，完成后从实际完成当天计算下一次日期，可跳过周末和节假日，也可设置重复结束条件。
+- 🔄 滴答清单与数据同步
+  - 修复双向同步任务的新建子任务在本地项目中不可见的问题。子任务会继承父任务在本地项目中的分组、里程碑和状态，同步时也会补齐旧子任务缺失的本地位置。
+- 🔔 块提醒
+  - 修复加密笔记本解锁后仍无法创建块提醒的问题，恢复块内容预览、绑定和跳转。
+
+---
+
+- 🔁 Recurring tasks
+  - Added the “After Completion” recurrence option with daily, weekly and monthly intervals. Overdue tasks stay pending, and the next date is scheduled from the day you complete the task. You can skip weekends and holidays and set when the recurrence ends.
+- 🔄 Dida365 and data sync
+  - Fixed new subtasks of two-way synced tasks missing from local projects. Subtasks now inherit their parent's local group, milestone and status, and sync restores missing placement for existing subtasks.
+- 🔔 Block reminders
+  - Fixed an issue that prevented users from creating block reminders in unlocked encrypted notebooks. Block previews, binding and navigation now work after unlocking.
+
 ## v7.3.4 / 20261214
 
 - 📋 项目看板
