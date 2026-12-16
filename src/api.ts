@@ -499,19 +499,54 @@ export async function getHeadingDeleteTransaction(blockId: string): Promise<any>
     return request(url, data);
 }
 
+const blockIdPattern = /^\d{14}-[a-zA-Z0-9]{7}$/;
+
 export async function getBlockByID(blockId: string): Promise<Block> {
-    if (!blockId || typeof blockId !== 'string' || !/^\d{14}-[a-zA-Z0-9]{7}$/.test(blockId)) {
-        return null;
-    }
-    // 先flush
-    let sqlScript = `select * from blocks where id ='${blockId}'`;
-    let data = await sql(sqlScript);
-    return data[0];
+    if (typeof blockId !== 'string' || !blockIdPattern.test(blockId)) return null;
+    const data = await sql(`select * from blocks where id ='${blockId}'`);
+    return data?.[0];
+}
+
+// 搜索结果可能截断长文本，仅供提醒预览和绑定使用。
+const reminderBlockTypes: Record<string, string> = {
+    NodeDocument: 'd', NodeParagraph: 'p', NodeHeading: 'h', NodeList: 'l', NodeListItem: 'i',
+    NodeCodeBlock: 'c', NodeMathBlock: 'm', NodeTable: 't', NodeBlockquote: 'b', NodeSuperBlock: 's',
+    NodeHTMLBlock: 'html', NodeBlockQueryEmbed: 'query_embed', NodeAttributeView: 'av',
+    NodeIFrame: 'iframe', NodeWidget: 'widget', NodeThematicBreak: 'tb', NodeVideo: 'video',
+    NodeAudio: 'audio', NodeCustomBlock: 'custom', NodeCallout: 'callout', NodeTabs: 'tabs',
+    NodeTabItem: 'tab', NodeMindmap: 'mindmap', NodeMindmapItem: 'mindmap_item',
+};
+
+export async function getReminderBlockByID(blockId: string) {
+    if (typeof blockId !== 'string' || !blockIdPattern.test(blockId)) return null;
+    const block = await getBlockByID(blockId);
+    if (block) return block;
+
+    // 普通 SQL 查不到独立的加密索引。块树可以定位已解锁的笔记本。
+    const info = await fetchSyncPost('/api/block/getBlockInfo', { id: blockId }, undefined, false);
+    if (info.code !== 0 || !info.data?.box || !info.data.rootID) return null;
+    const { box, rootID, rootTitle } = info.data;
+    const result = await request('/api/search/fullTextSearchBlock', {
+        notebook: box, method: 2, page: 1, pageSize: 1, groupBy: 0,
+        query: `select * from blocks where id = '${blockId}'`,
+    });
+    const hit = result?.blocks?.[0];
+    if (hit?.id !== blockId || hit.box !== box || hit.rootID !== rootID) return null;
+
+    const entities: Record<string, string> = {
+        '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&#34;': '"',
+    };
+    const decode = (text: string) => (text || '').replace(/&(?:amp|lt|gt|quot|#39|#34);/g, key => entities[key]);
+    return {
+        id: blockId, root_id: rootID, type: reminderBlockTypes[hit.type] || hit.type,
+        content: blockId === rootID ? rootTitle : decode(hit.content),
+        fcontent: decode(hit.fcontent), markdown: hit.markdown,
+    };
 }
 
 export async function openBlock(blockId: string) {
     // 检测块是否存在
-    const block = await getBlockByID(blockId);
+    const block = await getReminderBlockByID(blockId);
     if (!block) {
         throw new Error('块不存在');
     }
@@ -1004,7 +1039,7 @@ async function syncTaskListBlockCompletion(blockId: string, reminders: any[], sy
     }
 
     // 绑定块是列表容器（type='l'）时，如果只有一个任务列表项子块，同步其勾选状态
-    const block = await getBlockByID(blockId);
+    const block = await getReminderBlockByID(blockId);
     if (block && block.type === 'l') {
         const children = await getChildBlocks(blockId);
         if (children && children.length === 1) {
@@ -1115,7 +1150,7 @@ export async function updateBindBlockAtrrs(blockId: string, plugin: any, provide
     }
     try {
         // 不修改任务的绑定信息：块可能被移入回收站，恢复后应能继续同步。
-        if (!await getBlockByID(blockId)) return;
+        if (!await getReminderBlockByID(blockId)) return;
         let reminderData = providedReminderData || plugin?.reminderDataCache || await plugin.loadReminderData();
         if (!providedReminderData && typeof plugin?.loadSubscriptionData === 'function') {
             const { loadSubscriptions, loadSubscriptionTasks } = await import('./utils/icsSubscription');

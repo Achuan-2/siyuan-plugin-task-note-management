@@ -1,5 +1,5 @@
 import { showMessage, Dialog, platformUtils, confirm, Menu } from "siyuan";
-import { getBlockByID, getBlockDOM, refreshSql, renameDocByID, updateBindBlockAtrrs, updateBlock } from "../../api";
+import { getReminderBlockByID, getBlockDOM, refreshSql, renameDocByID, updateBindBlockAtrrs, updateBlock } from "../../api";
 import { compareDateStrings, getLogicalDateString, autoDetectDateTimeFromTitle, type SingleDateRole } from "../../utils/dateUtils";
 import { CategoryManager } from "../dataManager/categoryManager";
 import { ProjectManager } from "../dataManager/projectManager";
@@ -2538,7 +2538,7 @@ export class QuickReminderDialog {
         }
 
         try {
-            const block = await getBlockByID(blockId);
+            const block = await getReminderBlockByID(blockId);
             const syncTitleContainer = this.dialog.element.querySelector('#quickSyncBlockTitleContainer') as HTMLElement;
 
             if (block) {
@@ -2937,7 +2937,7 @@ export class QuickReminderDialog {
             // 对于batch_edit模式，块内容已从reminder中设置
             if (this.mode !== 'batch_edit' && this.blockId) {
                 try {
-                    const block = await getBlockByID(this.blockId);
+                    const block = await getReminderBlockByID(this.blockId);
                     if (!block) {
                         showMessage(i18n("blockNotExist"));
                         if (reminderId && this.mode === 'edit') {
@@ -4911,9 +4911,9 @@ export class QuickReminderDialog {
                     async () => {
                         try {
                             // 获取当前块的 Markdown 以保留前缀（如 >, -, - [ ], 1. 等）
-                            const block = await getBlockByID(blockId);
-
-                            if (block?.type === 'd') {
+                            const block = await getReminderBlockByID(blockId);
+                            if (!block) throw new Error(i18n('blockNotExistError'));
+                            if (block.type === 'd') {
                                 // 绑定的是文档，使用 renameDocByID 修改文档标题
                                 await renameDocByID(blockId, title);
                             } else {
@@ -4925,7 +4925,7 @@ export class QuickReminderDialog {
                                 await updateBlock("markdown", newMarkdown, blockId);
                             }
 
-                            await refreshSql(); // 强制刷新 SQL 索引以确保后续 getBlockByID 获取最新内容
+                            await refreshSql(); // 强制刷新 SQL 索引以确保后续 getReminderBlockByID 获取最新内容
                             this.blockContent = title;
                             await this.updateBlockPreview(blockId);
                             showMessage(i18n('reminderUpdated'));
@@ -7127,7 +7127,7 @@ export class QuickReminderDialog {
             // 如果有绑定块，尝试获取并设置 docId
             if (reminderData.blockId) {
                 try {
-                    const blk = await getBlockByID(reminderData.blockId);
+                    const blk = await getReminderBlockByID(reminderData.blockId);
                     reminderData.docId = blk?.root_id || (blk?.type === 'd' ? blk?.id : null);
                 } catch (err) {
                     console.warn("Failed to get block information (batch_edit):", err);
@@ -7156,7 +7156,7 @@ export class QuickReminderDialog {
             const boundBlockId = inputId || (this.mode !== 'edit' ? this.defaultBlockId : undefined);
             if (boundBlockId) {
                 try {
-                    const blk = await getBlockByID(boundBlockId);
+                    const blk = await getReminderBlockByID(boundBlockId);
                     optimisticDocId = blk?.root_id || (blk?.type === 'd' ? blk?.id : null);
                 } catch (err) {
                     console.warn("Failed to get bound block root_id (optimistic update):", err);
@@ -8105,7 +8105,7 @@ export class QuickReminderDialog {
                 // 如果有绑定块，获取 docId
                 if (subtask.blockId && !subtask.docId) {
                     try {
-                        const block = await getBlockByID(subtask.blockId);
+                        const block = await getReminderBlockByID(subtask.blockId);
                         subtask.docId = block?.root_id || (block?.type === 'd' ? block?.id : null);
                     } catch (err) {
                         console.warn("Failed to get subtask bound block information:", err);

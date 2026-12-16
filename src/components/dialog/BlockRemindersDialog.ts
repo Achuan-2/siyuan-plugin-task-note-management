@@ -1,6 +1,6 @@
 import { Dialog, showMessage, confirm, Menu } from "siyuan";
 import { TaskActionUndo } from "../../utils/taskActionUndo";
-import { getBlockByID, updateBindBlockAtrrs, getBlockReminderIds, openBlock } from "../../api";
+import { getReminderBlockByID, updateBindBlockAtrrs, getBlockReminderIds, openBlock } from "../../api";
 import { getLocaleTag, getLogicalDateString } from "../../utils/dateUtils";
 import { CategoryManager } from "../dataManager/categoryManager";
 import { ProjectManager } from "../dataManager/projectManager";
@@ -47,7 +47,7 @@ export class BlockRemindersDialog {
             await this.buildMilestoneMap();
 
             // 获取块信息
-            const block = await getBlockByID(this.blockId);
+            const block = await getReminderBlockByID(this.blockId);
             if (!block) {
                 showMessage(i18n("blockNotExistError") || "块不存在", 3000, "error");
                 return;
