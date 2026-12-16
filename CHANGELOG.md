@@ -1,3 +1,15 @@
+## v7.3.6 / 20261216
+
+- 🔄 滴答清单与数据同步
+  - 修复拉取已完成任务失败后，项目看板中已完成任务全部消失的问题。同步时会保留受影响清单的本地完成记录，并正常更新新增和重新打开的任务。
+  - 修复项目看板「今日完成」筛选遗漏滴答清单任务的问题，按本地时间判断完成日期。
+
+---
+
+- 🔄 Dida365 and data sync
+  - Fixed completed tasks disappearing from project boards when Dida365 failed to return completion records. Sync now keeps previously completed tasks for affected lists while updating new and reopened tasks.
+  - Fixed the “Completed Today” filter on project boards missing Dida365 tasks. It now uses the local completion date.
+
 ## v7.3.5 / 20261216
 
 - 🔁 重复任务
