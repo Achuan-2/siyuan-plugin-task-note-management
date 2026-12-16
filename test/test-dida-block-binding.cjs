@@ -39,6 +39,7 @@ function fixture() {
     let nextCompletionStatus = 200;
     let loseNextCompletionResponse = false;
     let failNextProjectRead = false;
+    let completedReadStatus = 200;
     let createdSortOrder;
     let ignoreNextParentUpdate = false;
     let rejectNextLocalMove = false;
@@ -74,7 +75,10 @@ function fixture() {
             }
             return Response.json({ tasks: [...remote.values()].filter(task => task.projectId === listData[1]) });
         }
-        if (endpoint === '/task/completed') return Response.json([...completed.values()]);
+        if (endpoint === '/task/completed') {
+            if (completedReadStatus === 204) return new Response(null, { status: 204 });
+            return Response.json([...completed.values()], { status: completedReadStatus });
+        }
         const taskEndpoint = endpoint.match(/^\/project\/list\/task\/([^/]+)(\/complete)?$/);
         if (taskEndpoint && method === 'GET') {
             const task = remote.get(taskEndpoint[1]) || completed.get(taskEndpoint[1]);
@@ -248,6 +252,8 @@ function fixture() {
         rateLimitNextCompletion: () => { nextCompletionStatus = 429; },
         loseNextCompletionResponse: () => { loseNextCompletionResponse = true; },
         failNextProjectRead: () => { failNextProjectRead = true; },
+        completed,
+        setCompletedReadStatus: status => { completedReadStatus = status; },
         setCreatedSortOrder: value => { createdSortOrder = value; },
         ignoreNextParentUpdate: () => { ignoreNextParentUpdate = true; },
         setTagCatalog: value => { tagCatalog = value; },
@@ -257,6 +263,59 @@ function fixture() {
         setTransferMode: value => { transferMode = value; },
     };
 }
+
+test('滴答已完成查询失败时保留本地记录，仍同步进行中任务和重新打开的任务', async () => {
+    const f = fixture();
+    const done = { id: 'done', projectId: 'list', title: '已完成', status: 2, completedTime: new Date().toISOString() };
+    f.completed.set(done.id, done);
+    await f.sync();
+    const saved = f.get(done.id);
+    assert.ok(saved.completed);
+    f.setCompletedReadStatus(503);
+    await f.sync();
+    assert.deepEqual(f.get(done.id), saved);
+    assert.equal((await f.getReminders('project'))[saved.id].completed, true);
+    f.remote.set('active', { id: 'active', projectId: 'list', title: '新增' });
+    f.setCompletedReadStatus(204);
+    await f.sync();
+    assert.deepEqual(f.get(done.id), saved);
+    assert.equal(f.get('active').title, '新增');
+    f.remote.set(done.id, { ...done, status: 0 });
+    await f.sync();
+    assert.equal(f.get(done.id).id, saved.id);
+    assert.equal(f.get(done.id).completed, false);
+    assert.equal(f.get(done.id).completedTime, undefined);
+});
+
+test('滴答收集箱无法查询完成记录时只保留仍订阅且未查到的清单缓存', async () => {
+    const f = fixture();
+    f.subscription.didaSelectedProjects.push({ id: 'inbox', name: '收集箱' }, { id: 'other', name: '其他' });
+    f.subscription.didaInboxProjectId = 'real-inbox';
+    for (const id of ['list', 'real-inbox', 'other']) {
+        f.completed.set(id, { id, projectId: id, title: id, status: 2 });
+    }
+    await f.sync();
+    const saved = f.get('real-inbox');
+    assert.equal(saved.didaListId, 'inbox');
+    f.subscription.didaSelectedProjects.pop();
+    delete f.subscription.didaInboxProjectId;
+    f.completed.clear();
+    await f.sync();
+    assert.deepEqual(f.get('real-inbox'), saved);
+    assert.equal(f.get('list'), undefined);
+    assert.equal(f.get('other'), undefined);
+});
+
+test('滴答完成时间按本地日期提供给看板，成功返回空数组时清理旧记录', async () => {
+    const f = fixture();
+    const completedTime = new Date(2026, 10, 22, 0, 15).toISOString();
+    f.completed.set('done', { id: 'done', projectId: 'list', title: '已完成', status: 2, completedTime });
+    await f.sync();
+    assert.equal(f.get('done').completedTime, '2026-11-22 00:15');
+    f.completed.clear();
+    await f.sync();
+    assert.equal(f.get('done'), undefined);
+});
 
 test('滴答父任务下新建子任务，使用远端父 ID 和父任务所属清单，重同步后仍是子任务', async () => {
     const f = fixture();

@@ -553,6 +553,7 @@ export async function fetchDidaTasks(
 ): Promise<{
     events: DidaRemoteTaskEvent[];
     updatedSelectedProjects: DidaSelectedProject[];
+    missingCompletedListIds: Set<string>;
     inboxRealProjectId?: string;
     tags: DidaTag[];
 }> {
@@ -632,6 +633,7 @@ export async function fetchDidaTasks(
     }
 
     // Also fetch recently completed tasks for selected lists so completions in Dida365 reflect locally.
+    const missingCompletedListIds = new Set(updatedSelectedProjects.map(list => list.id));
     const completedQueryProjectIds = updatedSelectedProjects
         .map(item => (item.id === DIDA_INBOX_LIST_ID ? inboxRealProjectId : item.id))
         .filter((id): id is string => Boolean(id));
@@ -649,16 +651,18 @@ export async function fetchDidaTasks(
                 },
             });
 
-            if (Array.isArray(completedTasks)) {
-                for (const task of completedTasks) {
-                    if (!task?.id || eventsByTaskId.has(task.id)) continue;
-                    const listId = realProjectIdToListId.get(task.projectId)
-                        || (task.projectId === inboxRealProjectId ? DIDA_INBOX_LIST_ID : task.projectId);
-                    const converted = convertDidaTaskToEvent(task, listId, subscription.priority);
-                    if (converted) {
-                        eventsByTaskId.set(converted.didaTaskId, converted);
-                    }
-                }
+            if (!Array.isArray(completedTasks) || completedTasks.some(task => !task?.id)) {
+                throw new Error('Invalid Dida365 completed tasks response');
+            }
+            for (const task of completedTasks) {
+                if (eventsByTaskId.has(task.id)) continue;
+                const listId = realProjectIdToListId.get(task.projectId)
+                    || (task.projectId === inboxRealProjectId ? DIDA_INBOX_LIST_ID : task.projectId);
+                const converted = convertDidaTaskToEvent(task, listId, subscription.priority);
+                if (converted) eventsByTaskId.set(converted.didaTaskId, converted);
+            }
+            for (const list of updatedSelectedProjects) {
+                if (list.id !== DIDA_INBOX_LIST_ID || inboxRealProjectId) missingCompletedListIds.delete(list.id);
             }
         } catch (error) {
             console.warn('Failed to fetch recently completed Dida365 tasks (continuing with active tasks):', error);
@@ -679,6 +683,7 @@ export async function fetchDidaTasks(
     return {
         events,
         updatedSelectedProjects,
+        missingCompletedListIds,
         inboxRealProjectId,
         tags: [...tags.values()],
     };

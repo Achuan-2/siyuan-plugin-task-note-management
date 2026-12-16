@@ -26,6 +26,7 @@ import {
 import { type DidaLocalPlacement, normalizeDidaPlacement, projectDidaTask, readDidaLocalPlacement } from './didaTaskPlacement';
 import type { DidaTransferDirection, DidaTransferMode } from '../components/dialog/DidaTaskTransferDialog';
 import { buildRRuleFromRepeat } from './icsRepeatRule';
+import { getLocalDateTimeString } from './dateUtils';
 
 const didaSubscriptionOperations = new WeakMap<object, Map<string, Promise<unknown>>>();
 // Track the project seen by the editor without persisting it in the subscription file.
@@ -1659,6 +1660,7 @@ async function buildTasksFromSubscriptionEvents(
     events: Array<ParsedIcsEvent & Record<string, any>>,
     existingTasks: any,
     projectTags: DidaProjectTag[],
+    missingCompletedListIds?: ReadonlySet<string>,
 ): Promise<any> {
     // Build set of manually-deleted UIDs so they don't reappear after sync
     const manuallyDeletedUids = new Set<string>();
@@ -1670,7 +1672,7 @@ async function buildTasksFromSubscriptionEvents(
         }
     }
 
-    if (events.length === 0) {
+    if (events.length === 0 && !missingCompletedListIds?.size) {
         // Preserve manualDelete entries even when server returns no events
         return { ...manuallyDeletedTasks };
     }
@@ -1804,6 +1806,24 @@ async function buildTasksFromSubscriptionEvents(
                 caldavDeletable: isSubscriptionDeletable(subscription),
             };
         }
+
+        if (isDida) {
+            // 看板按本地 completedTime 筛选“今日完成”，保留远端的 ISO completedAt。
+            const task = tasks[id];
+            const timestamp = Date.parse(task.completedAt);
+            if (!isCompleted) delete task.completedTime;
+            else if (Number.isFinite(timestamp)) task.completedTime = getLocalDateTimeString(new Date(timestamp));
+        }
+    }
+
+    // 查询失败或收集箱尚无真实 ID 时，缺失不代表删除。远端已重新打开的任务优先。
+    if (isDida && missingCompletedListIds?.size) {
+        for (const task of existingTasksByUid.values()) {
+            if (!task.completed || !missingCompletedListIds.has(task.didaListId) ||
+                didaTaskIdToLocalId.has(task.didaTaskId) || manuallyDeletedUids.has(task.uid)) continue;
+            tasks[task.id] = { ...task };
+            didaTaskIdToLocalId.set(task.didaTaskId, task.id);
+        }
     }
 
     // Link Dida365 subtasks to their parent tasks within the same subscription
@@ -1869,6 +1889,7 @@ async function syncSubscriptionInternal(
         const subscriptionType = subscription.type || 'ics';
         let events: Array<ParsedIcsEvent & Record<string, any>>;
         let projectTags: DidaProjectTag[] = [];
+        let missingCompletedListIds: ReadonlySet<string> | undefined;
 
         if (subscriptionType === 'caldav') {
             const remoteEvents = await fetchCalDavEvents(subscription);
@@ -1881,6 +1902,7 @@ async function syncSubscriptionInternal(
         } else if (subscriptionType === 'dida') {
             const didaResult = await fetchDidaTasks(subscription);
             events = didaResult.events;
+            missingCompletedListIds = didaResult.missingCompletedListIds;
             subscription.didaSelectedProjects = didaResult.updatedSelectedProjects;
             if (didaResult.inboxRealProjectId) {
                 subscription.didaInboxProjectId = didaResult.inboxRealProjectId;
@@ -1899,7 +1921,9 @@ async function syncSubscriptionInternal(
         }
 
         const existingTasks = await loadSubscriptionTasks(plugin, subscription.id);
-        const tasks = await buildTasksFromSubscriptionEvents(plugin, subscription, events, existingTasks, projectTags);
+        const tasks = await buildTasksFromSubscriptionEvents(
+            plugin, subscription, events, existingTasks, projectTags, missingCompletedListIds
+        );
         if (subscriptionType === 'dida') await syncLinkedDidaTags(plugin, subscription.projectId, tasks);
 
         // 无变化时不重写文件或刷新视图；空订阅也要保留手动删除标记。
