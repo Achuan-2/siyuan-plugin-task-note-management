@@ -49,7 +49,7 @@ import { SubtasksDialog } from "../dialog/SubtasksDialog";
 import { buildQuickDateMenuItems, openQuickDateEditDialog } from "../menu/QuickDateMenu";
 import { createStatusMenuIcon } from "../menu/StatusMenu";
 import { BlockBindingDialog } from "../dialog/BlockBindingDialog";
-import { DidaLocalMoveError, DidaTagSyncError, DidaTransferCancelled, canCreateDidaSubtasks, canSetDidaTaskParent, getAllReminders, getEditableSubscriptionProjectIds, isWritableSubscriptionType, saveReminders, loadSubscriptions, syncSubscription, deleteSubscriptionReminderTask, deleteDidaSubscriptionTasks, setDidaSubscriptionTaskParent } from '../../utils/icsSubscription';
+import { DidaLocalMoveError, DidaTagSyncError, DidaTransferCancelled, canCreateDidaSubtasks, canSetDidaTaskParent, getAllReminders, getEditableSubscriptionProjectIds, isWritableSubscriptionType, saveReminders, loadSubscriptions, saveSubscriptions, syncSubscription, deleteSubscriptionReminderTask, deleteDidaSubscriptionTasks, setDidaSubscriptionTaskParent } from '../../utils/icsSubscription';
 import { collectTaskDeletionIds } from '../../utils/taskTreeDeletion';
 import { VipManager } from "../vip/vip";
 
@@ -1701,6 +1701,12 @@ export class ProjectKanbanView {
                             const res = await syncSubscription(this.plugin, subscription);
                             if (res && !res.success) {
                                 console.error('Auto sync subscription failed on refresh:', res.error);
+                            } else if (res.success && subscription.type === 'dida') {
+                                // 保存增量查询进度，避免覆盖同步期间被替换的订阅配置。
+                                const latest = await loadSubscriptions(this.plugin);
+                                if (latest.subscriptions[subscription.id] === subscription) {
+                                    await saveSubscriptions(this.plugin, latest);
+                                }
                             }
                         } catch (err) {
                             console.error('Auto sync subscription threw error on refresh:', err);

@@ -13,7 +13,9 @@ export { DIDA_GROUP_ID_PREFIX, getDidaGroupId } from './didaTaskPlacement';
 
 const DIDA_API_BASE_URL = 'https://api.dida365.com/open/v1';
 const DIDA_REQUEST_TIMEOUT_MS = 30000;
-const DIDA_COMPLETED_RETENTION_DAYS = 15;
+const DAY_MS = 86400000;
+const COMPLETED_LOOKBACK_MS = 365 * DAY_MS;
+const COMPLETED_OVERLAP_MS = 15 * DAY_MS;
 
 export const DIDA_INBOX_LIST_ID = 'inbox';
 
@@ -48,6 +50,7 @@ export interface DidaSelectedProject {
     name: string;
     color?: string;
     kind?: string;
+    completedSyncAt?: string;
 }
 
 interface DidaChecklistItem {
@@ -548,12 +551,38 @@ export async function syncDidaProjectGroups(
     return projectTags;
 }
 
+// 先查整个时间段。接口拒绝长跨度时从近到远分段，保留中途失败前已取得的结果。
+async function* fetchCompletedBatches(token: string, projectIds: string[], start: number, end: number) {
+    const query = async (from: number, to: number) => {
+        const tasks = await didaRequest<DidaApiTask[]>(token, '/task/completed', {
+            method: 'POST',
+            body: {
+                projectIds,
+                startDate: formatDidaQueryTimestamp(new Date(from)),
+                endDate: formatDidaQueryTimestamp(new Date(to)),
+            },
+        });
+        if (!Array.isArray(tasks) || tasks.some(task => !task?.id)) {
+            throw new Error('Invalid Dida365 completed tasks response');
+        }
+        return tasks;
+    };
+    try {
+        yield await query(start, end);
+    } catch (error) {
+        const status = (error as { status?: number }).status;
+        if (end - start <= COMPLETED_OVERLAP_MS || (status !== 400 && status !== 422)) throw error;
+        for (let to = end; to > start; to -= COMPLETED_OVERLAP_MS) {
+            yield await query(Math.max(start, to - COMPLETED_OVERLAP_MS), to);
+        }
+    }
+}
+
 export async function fetchDidaTasks(
     subscription: IcsSubscription
 ): Promise<{
     events: DidaRemoteTaskEvent[];
     updatedSelectedProjects: DidaSelectedProject[];
-    missingCompletedListIds: Set<string>;
     inboxRealProjectId?: string;
     tags: DidaTag[];
 }> {
@@ -587,6 +616,7 @@ export async function fetchDidaTasks(
             name: fresh?.name || item.name,
             color: fresh?.color || item.color,
             kind: fresh?.kind || item.kind,
+            completedSyncAt: item.completedSyncAt,
         };
     });
 
@@ -632,38 +662,31 @@ export async function fetchDidaTasks(
         }
     }
 
-    // Also fetch recently completed tasks for selected lists so completions in Dida365 reflect locally.
-    const missingCompletedListIds = new Set(updatedSelectedProjects.map(list => list.id));
-    const completedQueryProjectIds = updatedSelectedProjects
-        .map(item => (item.id === DIDA_INBOX_LIST_ID ? inboxRealProjectId : item.id))
-        .filter((id): id is string => Boolean(id));
-
-    if (completedQueryProjectIds.length > 0) {
+    const queriedLists = updatedSelectedProjects.filter(list => list.id !== DIDA_INBOX_LIST_ID || inboxRealProjectId);
+    if (queriedLists.length > 0) {
+        const projectIds = queriedLists.map(list => list.id === DIDA_INBOX_LIST_ID ? inboxRealProjectId! : list.id);
+        const end = Date.now();
+        // 新清单回溯一年，日常重查近 15 天，离线较久时从上次成功位置往前多查一天。
+        let start = end - COMPLETED_OVERLAP_MS;
+        for (const list of queriedLists) {
+            const last = Date.parse(list.completedSyncAt || '');
+            if (!Number.isFinite(last) || last > end) {
+                start = end - COMPLETED_LOOKBACK_MS;
+                break;
+            }
+            start = Math.min(start, Math.max(end - COMPLETED_LOOKBACK_MS, last - DAY_MS));
+        }
         try {
-            const endDate = new Date();
-            const startDate = new Date(endDate.getTime() - DIDA_COMPLETED_RETENTION_DAYS * 24 * 60 * 60 * 1000);
-            const completedTasks = await didaRequest<DidaApiTask[]>(token, '/task/completed', {
-                method: 'POST',
-                body: {
-                    projectIds: completedQueryProjectIds,
-                    startDate: formatDidaQueryTimestamp(startDate),
-                    endDate: formatDidaQueryTimestamp(endDate),
-                },
-            });
-
-            if (!Array.isArray(completedTasks) || completedTasks.some(task => !task?.id)) {
-                throw new Error('Invalid Dida365 completed tasks response');
+            for await (const batch of fetchCompletedBatches(token, projectIds, start, end)) {
+                for (const task of batch) {
+                    if (eventsByTaskId.has(task.id)) continue;
+                    const listId = realProjectIdToListId.get(task.projectId)
+                        || (task.projectId === inboxRealProjectId ? DIDA_INBOX_LIST_ID : task.projectId);
+                    const converted = convertDidaTaskToEvent(task, listId, subscription.priority);
+                    if (converted) eventsByTaskId.set(converted.didaTaskId, converted);
+                }
             }
-            for (const task of completedTasks) {
-                if (eventsByTaskId.has(task.id)) continue;
-                const listId = realProjectIdToListId.get(task.projectId)
-                    || (task.projectId === inboxRealProjectId ? DIDA_INBOX_LIST_ID : task.projectId);
-                const converted = convertDidaTaskToEvent(task, listId, subscription.priority);
-                if (converted) eventsByTaskId.set(converted.didaTaskId, converted);
-            }
-            for (const list of updatedSelectedProjects) {
-                if (list.id !== DIDA_INBOX_LIST_ID || inboxRealProjectId) missingCompletedListIds.delete(list.id);
-            }
+            for (const list of queriedLists) list.completedSyncAt = new Date(end).toISOString();
         } catch (error) {
             console.warn('Failed to fetch recently completed Dida365 tasks (continuing with active tasks):', error);
         }
@@ -683,7 +706,6 @@ export async function fetchDidaTasks(
     return {
         events,
         updatedSelectedProjects,
-        missingCompletedListIds,
         inboxRealProjectId,
         tags: [...tags.values()],
     };

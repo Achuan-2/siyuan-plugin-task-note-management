@@ -1660,7 +1660,6 @@ async function buildTasksFromSubscriptionEvents(
     events: Array<ParsedIcsEvent & Record<string, any>>,
     existingTasks: any,
     projectTags: DidaProjectTag[],
-    missingCompletedListIds?: ReadonlySet<string>,
 ): Promise<any> {
     // Build set of manually-deleted UIDs so they don't reappear after sync
     const manuallyDeletedUids = new Set<string>();
@@ -1672,7 +1671,7 @@ async function buildTasksFromSubscriptionEvents(
         }
     }
 
-    if (events.length === 0 && !missingCompletedListIds?.size) {
+    if (events.length === 0 && subscription.type !== 'dida') {
         // Preserve manualDelete entries even when server returns no events
         return { ...manuallyDeletedTasks };
     }
@@ -1816,10 +1815,11 @@ async function buildTasksFromSubscriptionEvents(
         }
     }
 
-    // 查询失败或收集箱尚无真实 ID 时，缺失不代表删除。远端已重新打开的任务优先。
-    if (isDida && missingCompletedListIds?.size) {
+    // 完成记录按时间段增量返回，缺失不代表删除。先合并历史，再统一恢复父子关系。
+    if (isDida) {
+        const selectedIds = new Set(subscription.didaSelectedProjects?.map(list => list.id));
         for (const task of existingTasksByUid.values()) {
-            if (!task.completed || !missingCompletedListIds.has(task.didaListId) ||
+            if (!task.completed || !selectedIds.has(task.didaListId) ||
                 didaTaskIdToLocalId.has(task.didaTaskId) || manuallyDeletedUids.has(task.uid)) continue;
             tasks[task.id] = { ...task };
             didaTaskIdToLocalId.set(task.didaTaskId, task.id);
@@ -1889,7 +1889,7 @@ async function syncSubscriptionInternal(
         const subscriptionType = subscription.type || 'ics';
         let events: Array<ParsedIcsEvent & Record<string, any>>;
         let projectTags: DidaProjectTag[] = [];
-        let missingCompletedListIds: ReadonlySet<string> | undefined;
+        let updatedDidaProjects: DidaSelectedProject[] | undefined;
 
         if (subscriptionType === 'caldav') {
             const remoteEvents = await fetchCalDavEvents(subscription);
@@ -1902,8 +1902,7 @@ async function syncSubscriptionInternal(
         } else if (subscriptionType === 'dida') {
             const didaResult = await fetchDidaTasks(subscription);
             events = didaResult.events;
-            missingCompletedListIds = didaResult.missingCompletedListIds;
-            subscription.didaSelectedProjects = didaResult.updatedSelectedProjects;
+            updatedDidaProjects = didaResult.updatedSelectedProjects;
             if (didaResult.inboxRealProjectId) {
                 subscription.didaInboxProjectId = didaResult.inboxRealProjectId;
             }
@@ -1921,9 +1920,7 @@ async function syncSubscriptionInternal(
         }
 
         const existingTasks = await loadSubscriptionTasks(plugin, subscription.id);
-        const tasks = await buildTasksFromSubscriptionEvents(
-            plugin, subscription, events, existingTasks, projectTags, missingCompletedListIds
-        );
+        const tasks = await buildTasksFromSubscriptionEvents(plugin, subscription, events, existingTasks, projectTags);
         if (subscriptionType === 'dida') await syncLinkedDidaTags(plugin, subscription.projectId, tasks);
 
         // 无变化时不重写文件或刷新视图；空订阅也要保留手动删除标记。
@@ -1935,6 +1932,8 @@ async function syncSubscriptionInternal(
             window.dispatchEvent(new CustomEvent('reminderUpdated', { detail: { source: 'icsSubscription' } }));
         }
 
+        // 本地写入成功后才能推进各清单的完成记录同步时间。
+        if (updatedDidaProjects) subscription.didaSelectedProjects = updatedDidaProjects;
         return { success: true, eventsCount: events.length };
     } catch (error) {
         console.error('Failed to sync subscription:', subscription?.name || 'unknown', error);

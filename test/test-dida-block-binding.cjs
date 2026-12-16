@@ -40,6 +40,9 @@ function fixture() {
     let loseNextCompletionResponse = false;
     let failNextProjectRead = false;
     let completedReadStatus = 200;
+    const completedQueries = [];
+    let rejectLongQueries = false;
+    let failBatchNumber;
     let createdSortOrder;
     let ignoreNextParentUpdate = false;
     let rejectNextLocalMove = false;
@@ -76,6 +79,11 @@ function fixture() {
             return Response.json({ tasks: [...remote.values()].filter(task => task.projectId === listData[1]) });
         }
         if (endpoint === '/task/completed') {
+            const { startDate, endDate } = JSON.parse(body);
+            const days = (Date.parse(endDate) - Date.parse(startDate)) / 86400000;
+            completedQueries.push(days);
+            if (rejectLongQueries && days > 15) return Response.json({}, { status: 400 });
+            if (completedQueries.length === failBatchNumber) return Response.json({}, { status: 429 });
             if (completedReadStatus === 204) return new Response(null, { status: 204 });
             return Response.json([...completed.values()], { status: completedReadStatus });
         }
@@ -253,6 +261,8 @@ function fixture() {
         loseNextCompletionResponse: () => { loseNextCompletionResponse = true; },
         failNextProjectRead: () => { failNextProjectRead = true; },
         completed,
+        completedQueries,
+        rejectLongQueries: failAt => { rejectLongQueries = true; failBatchNumber = failAt; },
         setCompletedReadStatus: status => { completedReadStatus = status; },
         setCreatedSortOrder: value => { createdSortOrder = value; },
         ignoreNextParentUpdate: () => { ignoreNextParentUpdate = true; },
@@ -287,7 +297,7 @@ test('滴答已完成查询失败时保留本地记录，仍同步进行中任�
     assert.equal(f.get(done.id).completedTime, undefined);
 });
 
-test('滴答收集箱无法查询完成记录时只保留仍订阅且未查到的清单缓存', async () => {
+test('滴答保留仍订阅的清单与收集箱的已完成记录，移除取消订阅的清单记录', async () => {
     const f = fixture();
     f.subscription.didaSelectedProjects.push({ id: 'inbox', name: '收集箱' }, { id: 'other', name: '其他' });
     f.subscription.didaInboxProjectId = 'real-inbox';
@@ -302,11 +312,11 @@ test('滴答收集箱无法查询完成记录时只保留仍订阅且未查到�
     f.completed.clear();
     await f.sync();
     assert.deepEqual(f.get('real-inbox'), saved);
-    assert.equal(f.get('list'), undefined);
+    assert.equal(f.get('list').completed, true);
     assert.equal(f.get('other'), undefined);
 });
 
-test('滴答完成时间按本地日期提供给看板，成功返回空数组时清理旧记录', async () => {
+test('滴答完成时间按本地日期提供给看板，成功返回空数组时仍保留历史记录', async () => {
     const f = fixture();
     const completedTime = new Date(2026, 10, 22, 0, 15).toISOString();
     f.completed.set('done', { id: 'done', projectId: 'list', title: '已完成', status: 2, completedTime });
@@ -314,7 +324,72 @@ test('滴答完成时间按本地日期提供给看板，成功返回空数组�
     assert.equal(f.get('done').completedTime, '2026-11-22 00:15');
     f.completed.clear();
     await f.sync();
-    assert.equal(f.get('done'), undefined);
+    assert.equal(f.get('done').completedTime, '2026-11-22 00:15');
+});
+
+test('滴答首次查询一年，成功后增量同步，长时间离线和新增清单扩展查询范围', async () => {
+    const f = fixture();
+    f.setCompletedReadStatus(503);
+    await f.sync();
+    f.setCompletedReadStatus(200);
+    await f.sync();
+    await f.sync();
+    assert.deepEqual(f.completedQueries, [365, 365, 15]);
+    f.subscription.didaSelectedProjects[0].completedSyncAt = new Date(Date.now() - 60 * 86400000).toISOString();
+    await f.sync();
+    assert.ok(f.completedQueries.at(-1) >= 60 && f.completedQueries.at(-1) < 62);
+    f.subscription.didaSelectedProjects.push({ id: 'another', name: '新清单' });
+    await f.sync();
+    assert.equal(f.completedQueries.at(-1), 365);
+});
+
+test('滴答拒绝长跨度时分段补齐一年，同一任务只保留一份', async () => {
+    const f = fixture();
+    f.rejectLongQueries();
+    f.completed.set('done', { id: 'done', projectId: 'list', title: '历史', status: 2 });
+    await f.sync();
+    assert.equal(f.completedQueries[0], 365);
+    assert.equal(f.completedQueries.slice(1).reduce((sum, days) => sum + days, 0), 365);
+    assert.equal(Object.keys(await f.getReminders('project')).length, 1);
+    await f.sync();
+    assert.equal(f.completedQueries.at(-1), 15);
+});
+
+test('滴答分段补查被限流时保留已取得记录，下次继续覆盖未完成的时间范围', async () => {
+    const f = fixture();
+    f.rejectLongQueries(3);
+    f.completed.set('recent', { id: 'recent', projectId: 'list', status: 2 });
+    await f.sync();
+    assert.deepEqual(f.completedQueries, [365, 15, 15]);
+    assert.equal(f.get('recent').completed, true);
+    assert.equal(f.subscription.didaSelectedProjects[0].completedSyncAt, undefined);
+    f.completed.clear();
+    await f.sync();
+    assert.equal(f.completedQueries[3], 365);
+    assert.equal(f.get('recent').completed, true);
+});
+
+test('滴答跨年完成记录保留父子层级和本地位置，重新打开或手动删除后不复活', async () => {
+    const f = fixture();
+    const done = { projectId: 'list', status: 2, completedTime: '2020-01-01T00:00:00Z' };
+    f.completed.set('parent', { ...done, id: 'parent', title: '父任务' });
+    f.completed.set('child', { ...done, id: 'child', parentId: 'parent', title: '子任务' });
+    await f.sync();
+    const parent = f.get('parent');
+    const child = f.get('child');
+    f.seedStoredTask({ ...parent, didaLocalPlacement: { projectId: 'local-project', customGroupId: 'group' } });
+    f.completed.clear();
+    f.remote.set('new', { id: 'new', projectId: 'list', title: '新任务' });
+    await f.sync();
+    assert.equal(f.get('child').parentId, parent.id);
+    assert.equal((await f.getReminders('local-project'))[parent.id].customGroupId, 'group');
+    f.remote.set('parent', { id: 'parent', projectId: 'list', title: '重新打开', status: 0 });
+    f.seedStoredTask({ ...child, manualDelete: true });
+    await f.sync();
+    assert.equal(f.get('parent').id, parent.id);
+    assert.equal(f.get('parent').completed, false);
+    assert.equal((await f.getReminders('project'))[child.id], undefined);
+    assert.equal(f.get('child').manualDelete, true);
 });
 
 test('滴答父任务下新建子任务，使用远端父 ID 和父任务所属清单，重同步后仍是子任务', async () => {
