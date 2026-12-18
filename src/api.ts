@@ -10,6 +10,7 @@ import { fetchPost, fetchSyncPost, IWebSocketData, openTab, Constants, platformU
 
 import { getFrontend, openMobileFileById } from 'siyuan';
 import { getPluginInstance, i18n } from "./pluginInstance";
+import { supportsTaskBookmark } from "./utils/taskBookmark";
 import { createDocumentWithMarkdown } from "./utils/documentCreation";
 export async function request(url: string, data: any, allowMissingBlock = false) {
     // 绑定块可能在后台同步前被删除。关闭宿主的自动提示后，只静默处理明确的块缺失错误。
@@ -538,7 +539,7 @@ export async function getReminderBlockByID(blockId: string) {
     };
     const decode = (text: string) => (text || '').replace(/&(?:amp|lt|gt|quot|#39|#34);/g, key => entities[key]);
     return {
-        id: blockId, root_id: rootID, type: reminderBlockTypes[hit.type] || hit.type,
+        id: blockId, box, root_id: rootID, type: reminderBlockTypes[hit.type] || hit.type,
         content: blockId === rootID ? rootTitle : decode(hit.content),
         fcontent: decode(hit.fcontent), markdown: hit.markdown,
     };
@@ -1150,7 +1151,8 @@ export async function updateBindBlockAtrrs(blockId: string, plugin: any, provide
     }
     try {
         // 不修改任务的绑定信息：块可能被移入回收站，恢复后应能继续同步。
-        if (!await getReminderBlockByID(blockId)) return;
+        const block = await getReminderBlockByID(blockId);
+        if (!block) return;
         let reminderData = providedReminderData || plugin?.reminderDataCache || await plugin.loadReminderData();
         if (!providedReminderData && typeof plugin?.loadSubscriptionData === 'function') {
             const { loadSubscriptions, loadSubscriptionTasks } = await import('./utils/icsSubscription');
@@ -1196,13 +1198,14 @@ export async function updateBindBlockAtrrs(blockId: string, plugin: any, provide
         });
         const blockReminders = [...directBlockReminders, ...instanceBlockReminders];
 
+        const canBookmark = await supportsTaskBookmark(blockId, request, block.box, window.siyuan.notebooks);
         const attrs: { [key: string]: string } = {};
 
         // 如果没有提醒，清理所有相关属性（保留块自己的番茄）
         if (blockReminders.length === 0) {
             try {
                 const cleanupAttrs: { [key: string]: string } = {
-                    "bookmark": "",
+                    ...(canBookmark ? { bookmark: "" } : {}),
                     'custom-bind-reminders': '',
                     'custom-task-projectId': ''
                 };
@@ -1235,16 +1238,11 @@ export async function updateBindBlockAtrrs(blockId: string, plugin: any, provide
         const hasIncompleteReminders = bookmarkReminders.some((reminder: any) => !reminder.completed);
         const allCompleted = bookmarkReminders.length > 0 && bookmarkReminders.every((reminder: any) => reminder.completed);
 
+        if (canBookmark) {
+            attrs.bookmark = allCompleted ? '✅' : hasIncompleteReminders ? '⏰' : '';
+        }
         if (allCompleted) {
-            attrs['bookmark'] = '✅';
             attrs['custom-task-done'] = formatDate(new Date());
-        } else if (hasIncompleteReminders) {
-            attrs['bookmark'] = '⏰';
-            // 如果从完成变成未完成，是否清除 completion time? 保持现状或者根据需要清除
-            // attrs['custom-task-done'] = ''; 
-        } else {
-            // 所有绑定任务均已放弃时移除书签。
-            attrs['bookmark'] = '';
         }
 
         // ----- 2. 计算 custom-bind-reminders -----

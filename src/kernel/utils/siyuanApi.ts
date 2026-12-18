@@ -1,3 +1,5 @@
+import { supportsTaskBookmark } from "../../utils/taskBookmark";
+
 export interface Block {
     id: string;
     parent_id: string;
@@ -251,12 +253,13 @@ export async function updateBindBlockAtrrs(blockId: string, bridge: any): Promis
         });
         const blockReminders = [...directBlockReminders, ...instanceBlockReminders];
 
+        const canBookmark = await supportsTaskBookmark(blockId, request);
         const attrs: { [key: string]: string } = {};
 
         if (blockReminders.length === 0) {
             try {
                 const cleanupAttrs: { [key: string]: string } = {
-                    "bookmark": "",
+                    ...(canBookmark ? { bookmark: "" } : {}),
                     'custom-bind-reminders': '',
                     'custom-task-projectId': ''
                 };
@@ -286,13 +289,12 @@ export async function updateBindBlockAtrrs(blockId: string, bridge: any): Promis
         const hasIncompleteReminders = blockReminders.some((reminder: any) => !reminder.completed);
         const allCompleted = blockReminders.length > 0 && blockReminders.every((reminder: any) => reminder.completed);
 
+        if (canBookmark) {
+            attrs.bookmark = allCompleted ? '✅' : hasIncompleteReminders ? '⏰' : '';
+        }
+
         if (allCompleted) {
-            attrs['bookmark'] = '✅';
             attrs['custom-task-done'] = formatDate(new Date());
-        } else if (hasIncompleteReminders) {
-            attrs['bookmark'] = '⏰';
-        } else {
-            attrs['bookmark'] = '';
         }
 
         const reminderIds = blockReminders.map((r: any) => r.id).filter(id => id);
