@@ -1,3 +1,21 @@
+## v7.3.7 / 20261219
+
+- 📝 任务创建
+  - 修复按 Esc 选中块后无法通过快捷键将其设为任务的问题，兼容新旧版本思源的块选择方式。
+- 🔔 块提醒
+  - 修复加密笔记本因写入任务书签导致块属性同步失败的问题，保留任务完成日期和其他自定义属性的同步。
+- 🔄 滴答清单与数据同步
+  - 首次同步已完成任务时回溯一年，后续增量补齐离线期间的记录，并保留已同步到本地的历史完成记录。
+
+---
+
+- 📝 Task creation
+  - Fixed the shortcut for turning a block into a task after selecting it with Esc in both older and newer supported versions of SiYuan.
+- 🔔 Block reminders
+  - Fixed block attribute sync in encrypted notebooks by skipping task bookmark updates while continuing to sync completion dates and other custom attributes.
+- 🔄 Dida365 and data sync
+  - The first sync retrieves completed tasks from the past year. Later syncs catch up on tasks completed while offline and keep the completion history already stored locally.
+
 ## v7.3.6 / 20261216
 
 - 🔄 滴答清单与数据同步

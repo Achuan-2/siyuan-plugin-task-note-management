@@ -9,14 +9,17 @@ const compile = source => ts.transpileModule(source, {
 }).outputText;
 const blockId = '20261114123456-abcdefg';
 const apiCode = compile(fs.readFileSync(path.join(__dirname, '../src/api.ts'), 'utf8'));
+const taskBookmarkCode = compile(fs.readFileSync(path.join(__dirname, '../src/utils/taskBookmark.ts'), 'utf8'));
+const taskBookmark = {};
+new Function('exports', taskBookmarkCode)(taskBookmark);
 
-function fixture(responses = {}) {
+function fixture(responses = {}, notebooks = [{ id: '20261114123456-noteb01' }]) {
     const calls = [], messages = [];
     let block = null, failure = null;
     const data = { task: { id: 'task', blockId, title: '保留任务', pomodoroCount: 3 } };
     const plugin = { settings: {}, loadReminderData: async () => data };
     const api = {};
-    new Function('require', 'exports', apiCode)(name => {
+    new Function('require', 'exports', 'window', apiCode)(name => {
         if (name === 'siyuan') return {
             async fetchSyncPost(url, data, headers, process) {
                 calls.push({ url, data, process });
@@ -33,8 +36,9 @@ function fixture(responses = {}) {
             getRepeatingEventTotalFocusTime: id => id === 'task' ? 75 : 0,
         }) } };
         if (name.endsWith('/pluginInstance')) return { i18n: key => key };
+        if (name === './utils/taskBookmark') return taskBookmark;
         return {};
-    }, api);
+    }, api, { siyuan: { notebooks } });
     return { api, calls, messages, plugin, data,
         setBlock: value => { block = value; }, setFailure: value => { failure = value; } };
 }
@@ -55,7 +59,7 @@ test('已解锁加密笔记本从所属笔记本的索引读取块并同步绑�
         '/api/search/fullTextSearchBlock': {
             blocks: [{ id: blockId, box: notebook, rootID: rootId, type: 'NodeParagraph', content: 'A &amp; B' }],
         },
-    });
+    }, [{ id: notebook, encrypted: true }]);
 
     const block = await f.api.getReminderBlockByID(blockId);
     assert.equal(block.root_id, rootId);
@@ -63,20 +67,24 @@ test('已解锁加密笔记本从所属笔记本的索引读取块并同步绑�
     const search = f.calls.find(call => call.url === '/api/search/fullTextSearchBlock');
     assert.equal(search.data.notebook, notebook);
 
+    f.data.task.completed = true;
     await f.api.updateBindBlockAtrrs(blockId, f.plugin);
     const write = f.calls.find(call => call.url === '/api/attr/setBlockAttrs');
     assert.equal(write.data.id, blockId);
     assert.equal(write.data.attrs['custom-bind-reminders'], 'task');
+    assert.match(write.data.attrs['custom-task-done'], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+    assert.equal(Object.hasOwn(write.data.attrs, 'bookmark'), false);
 });
 
 test('失效块恢复后重新同步，不缓存永久缺失状态', async () => {
     const f = fixture();
     await f.api.updateBindBlockAtrrs(blockId, f.plugin);
-    f.setBlock({ id: blockId, type: 'p', subtype: '' });
+    f.setBlock({ id: blockId, box: '20261114123456-noteb01', type: 'p', subtype: '' });
     await f.api.updateBindBlockAtrrs(blockId, f.plugin);
     const writes = f.calls.filter(call => call.url === '/api/attr/setBlockAttrs');
     assert.equal(writes.length, 1);
     assert.equal(writes[0].data.attrs['custom-bind-reminders'], 'task');
+    assert.equal(writes[0].data.attrs.bookmark, '⏰');
     assert.equal(writes[0].data.attrs['custom-task-pomodoro-count'], '3');
     assert.equal(writes[0].data.attrs['custom-task-pomodoro-minutes'], '75');
 });
