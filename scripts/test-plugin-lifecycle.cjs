@@ -32,6 +32,50 @@ function clock() {
     };
 }
 
+test('设置块为任务的快捷键识别 Esc 选中的当前块，并优先处理明确选中的多个块', async () => {
+    const messages = [];
+    const submitted = [];
+    const commands = new Map();
+    const Plugin = loadMethods('src/index.ts', 'ReminderPlugin', ['registerCommands'], {
+        i18n: key => key,
+        showMessage: message => messages.push(message),
+    });
+    const plugin = Object.assign(new Plugin(), {
+        supportsStandalonePomodoroWindow: () => false,
+        addCommand: command => commands.set(command.langKey, command),
+        handleMultipleBlocks: ids => submitted.push(ids),
+    });
+    plugin.registerCommands();
+    const { editorCallback } = commands.get('shortcutSetBlockAsTask');
+
+    const runShortcut = async blocks => {
+        const querySelectorAll = selector => {
+            const marker = selector.match(/\.protyle-wysiwyg--([\w-]+)/)?.[1];
+            return blocks.filter(([, state]) => state === marker)
+                .map(([id]) => ({ getAttribute: name => name === 'data-node-id' ? id : null }));
+        };
+        const element = { querySelectorAll, querySelector: selector => querySelectorAll(selector)[0] ?? null };
+        await editorCallback({ element, wysiwyg: { element } });
+    };
+
+    await runShortcut([['esc-block', 'select-mode']]);
+    assert.deepEqual(submitted.splice(0), [['esc-block']]);
+
+    await runShortcut([['esc-block', 'select-mode'], ['highlighted', 'hl']]);
+    assert.deepEqual(submitted.splice(0), [['esc-block']]);
+
+    await runShortcut([['first', 'select'], ['cursor', 'select-mode'], ['second', 'select']]);
+    assert.deepEqual(submitted.splice(0), [['first', 'second']]);
+
+    await runShortcut([['highlighted', 'hl']]);
+    assert.deepEqual(submitted.splice(0), [['highlighted']]);
+    assert.deepEqual(messages, []);
+
+    await runShortcut([['unselected', '']]);
+    assert.deepEqual(submitted, []);
+    assert.deepEqual(messages, ['selectBlockFirst']);
+});
+
 test('Dock 缺失时共用等待任务，元素出现、超时及关闭均释放全部资源', async () => {
     const c = clock(), observers = [];
     let found = null, queries = 0;

@@ -5283,38 +5283,32 @@ export default class ReminderPlugin extends Plugin {
         this.addCommand({
             langKey: "shortcutSetBlockAsTask",
             hotkey: "",
-            editorCallback: async (protyle: any) => {
-                // 通过 protyle.element 获取编辑器元素，然后查找选中的块
-                if (!protyle || !protyle.element) {
+            editorCallback: async (protyle) => {
+                const editor = protyle?.wysiwyg?.element;
+                if (!editor) {
                     showMessage(i18n("selectBlockFirst"), 3000, "info");
                     return;
                 }
 
-                const selectedBlocks = protyle.element.querySelectorAll('.protyle-wysiwyg--select');
+                const blockIds = Array.from(editor.querySelectorAll('.protyle-wysiwyg--select[data-node-id]'),
+                    block => block.getAttribute('data-node-id'))
+                    .filter((id): id is string => Boolean(id));
 
-                if (selectedBlocks && selectedBlocks.length > 0) {
-                    // 获取所有选中块的 ID
-                    const blockIds = Array.from(selectedBlocks)
-                        .map((el: Element) => el.getAttribute('data-node-id'))
-                        .filter((id: string | null): id is string => id !== null);
-
-                    if (blockIds.length > 0) {
-                        await this.handleMultipleBlocks(blockIds);
-                    } else {
-                        showMessage(i18n("selectBlockFirst"), 3000, "info");
+                if (blockIds.length === 0) {
+                    // Esc 进入块选择模式时，思源只给当前块添加 select-mode 标记。
+                    const currentBlock = editor.querySelector('.protyle-wysiwyg--select-mode[data-node-id]')
+                        ?? editor.querySelector('.protyle-wysiwyg--hl[data-node-id]');
+                    const blockId = currentBlock?.getAttribute('data-node-id');
+                    if (blockId) {
+                        blockIds.push(blockId);
                     }
-                } else {
-                    // 如果没有选中块，获取当前光标所在的块
-                    const currentBlock = protyle.element.querySelector('.protyle-wysiwyg [data-node-id].protyle-wysiwyg--hl');
-                    if (currentBlock) {
-                        const blockId = currentBlock.getAttribute('data-node-id');
-                        if (blockId) {
-                            await this.handleMultipleBlocks([blockId]);
-                            return;
-                        }
-                    }
-                    showMessage(i18n("selectBlockFirst"), 3000, "info");
                 }
+
+                if (blockIds.length === 0) {
+                    showMessage(i18n("selectBlockFirst"), 3000, "info");
+                    return;
+                }
+                await this.handleMultipleBlocks(blockIds);
             },
             callback: () => {
                 showMessage(i18n("selectBlockFirst"), 3000, "info");
