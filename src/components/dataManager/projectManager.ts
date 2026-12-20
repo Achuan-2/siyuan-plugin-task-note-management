@@ -749,10 +749,11 @@ export class ProjectManager {
     /**
      * 获取项目的标签列表
      */
-    public async getProjectTags(projectId: string): Promise<Array<{ id: string, name: string, color: string }>> {
+    public async getProjectTags(projectId: string, requireProject = false): Promise<Array<{ id: string, name: string, color: string }>> {
         try {
             const projectData = await this.plugin.loadProjectData() || {};
             const project = projectData[projectId];
+            if (requireProject && !project) throw new Error('Project not found');
             const tags = project?.tags || [];
 
             // 兼容旧数据格式
@@ -784,6 +785,7 @@ export class ProjectManager {
 
             return tags;
         } catch (error) {
+            if (requireProject) throw error;
             console.error("Failed to get project tags:", error);
             return [];
         }

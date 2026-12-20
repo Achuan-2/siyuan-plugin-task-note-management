@@ -472,7 +472,7 @@ function taskTagMenuFixture() {
     const compiled = ts.transpileModule(`class Board { ${extract('src/components/panel/ProjectKanbanView.ts', 'ProjectKanbanView', ['buildTaskTagMenuItems'])} }`, {
         compilerOptions: { target: ts.ScriptTarget.ES2020 },
     }).outputText;
-    const Board = new Function('i18n', compiled + ';return Board;')(key => key);
+    const Board = new Function('i18n', 'generateRandomColor', compiled + ';return Board;')(key => key, () => '#abcdef');
     const calls = [];
     const board = Object.assign(new Board(), {
         buildTagMenuItemHTML: (tag, selected) => `${tag.name}:${selected}`,
@@ -494,8 +494,42 @@ test('设置标签子菜单保留标签勾选操作，并在底部提供编辑�
     menu.at(-1).click();
     assert.deepEqual(calls, [['task', 'one'], ['edit', 'A']]);
     const emptyMenu = board.buildTaskTagMenuItems({}, []);
-    assert.equal(emptyMenu.length, 1);
-    assert.equal(emptyMenu[0].label, 'editTag');
+    assert.equal(emptyMenu[0].type, 'empty');
+    assert.equal(emptyMenu[1].label, 'newTag');
+    assert.equal(emptyMenu.at(-1).label, 'editTag');
+});
+
+test('空项目回车新建标签并添加到任务，保存前复查同名标签', async () => {
+    const { board } = taskTagMenuFixture();
+    const task = { id: 'task', projectId: 'A' };
+    const tags = [];
+    const added = [];
+    board.projectManager = {
+        getProjectTags: async () => tags,
+        setProjectTags: async (id, next) => {
+            assert.equal(id, 'A');
+            tags.push(...next);
+        },
+    };
+    board.toggleTaskTag = (...args) => added.push(args);
+    const [search, create] = board.buildTaskTagMenuItems(task, []);
+    const handlers = {};
+    const input = { value: ' ＃测试Foo ', setAttribute() {}, addEventListener: (key, fn) => handlers[key] = fn };
+    const classList = { add() {}, toggle() {}, remove() {} };
+    const label = {};
+    let pending;
+    search.bind({ classList, querySelector: () => input, parentElement: { querySelectorAll: () => [], querySelector: () => null } });
+    create.bind({ classList, querySelector: () => label, click: () => pending = create.click() });
+    handlers.input({});
+    assert.equal(label.textContent, 'newTag “测试Foo”');
+    handlers.keydown({ key: 'Enter', preventDefault() {}, stopPropagation() {} });
+    await pending;
+    assert.equal(tags[0].name, '测试Foo');
+    input.value = '测试ＦＯＯ';
+    handlers.input({});
+    await create.click();
+    assert.equal(tags.length, 1);
+    assert.deepEqual(added, [[task, tags[0].id, true], [task, tags[0].id, true]]);
 });
 
 test('设置标签搜索支持全角字符、中文输入和回车选择，筛选不修改已选标签', () => {
@@ -521,7 +555,7 @@ test('设置标签搜索支持全角字符、中文输入和回车选择，筛�
     const rows = [makeRow(english), makeRow(chinese)];
     const menuList = { scrollTop: 200, querySelectorAll: () => rows, querySelector: () => null };
     search.bind({ ...makeRow(search), parentElement: menuList, querySelector: () => input });
-    const emptyRow = makeRow(empty);
+    const emptyRow = { ...makeRow(empty), querySelector: () => ({}) };
     empty.bind(emptyRow);
     const visible = () => rows.map(row => !row.classList.contains('fn__none'));
     assert.equal(input.placeholder, 'searchProjectTags');

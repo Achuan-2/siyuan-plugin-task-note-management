@@ -3081,7 +3081,7 @@ export class ProjectKanbanView {
      * @param task 任务对象
      * @param tagId 标签ID
      */
-    private async toggleTaskTag(task: any, tagId: string) {
+    private async toggleTaskTag(task: any, tagId: string, addOnly = false) {
         try {
             const reminderData = await this.getReminders();
             const dbId = task.isRepeatInstance && task.originalId ? task.originalId : task.id;
@@ -3114,6 +3114,7 @@ export class ProjectKanbanView {
                 const origFirstState = getRepeatInstanceState(origFirst, instanceDate);
                 const instanceTags = getInstanceField(origFirstState, 'tagIds', origFirst?.tagIds || []);
                 const isAdding = instanceTags.indexOf(tagId) === -1;
+                if (addOnly && !isAdding) return;
 
                 const newTagIdsByOriginal = new Map<string, string[]>();
 
@@ -3182,6 +3183,7 @@ export class ProjectKanbanView {
             const currentTags = baseTask.tagIds || [];
             const tagIndex = currentTags.indexOf(tagId);
             const isAdding = tagIndex === -1;
+            if (addOnly && !isAdding) return;
 
             for (const taskId of toUpdateIds) {
                 if (!reminderData[taskId]) {
@@ -5500,12 +5502,12 @@ export class ProjectKanbanView {
             label: i18n('editTag'),
             click: () => this.showManageTagsDialog(this.getTaskRealProjectId(task) || this.projectId)
         };
-        if (projectTags.length === 0) return [editItem];
-
         const rowIdPrefix = 'kanban-tag-menu-option-';
-        const normalize = (name: string) => name.normalize('NFKC').toLowerCase();
+        const normalize = (name: string) => name.trim().normalize('NFKC').toLowerCase();
         const searchNames = new Map(projectTags.map((tag, index) => [`${rowIdPrefix}${index}`, normalize(tag.name || '')]));
-        let emptyState: HTMLElement;
+        let createRow: HTMLElement;
+        let candidate = '';
+        let saving = false;
         return [{
             type: 'empty',
             label: '<svg class="b3-menu__icon" aria-hidden="true"><use href="#iconSearch"></use></svg><input type="search" class="b3-text-field" data-menu-keymap="true" autocomplete="off" spellcheck="false">',
@@ -5516,17 +5518,19 @@ export class ProjectKanbanView {
                 input.placeholder = label;
                 input.setAttribute('aria-label', label);
                 const getRows = () => Array.from(row.parentElement?.querySelectorAll<HTMLElement>(`:scope > [data-id^="${rowIdPrefix}"]`) || []);
-                const getQuery = () => normalize(input.value).trim().replace(/^#+\s*/, '');
+                const getName = () => input.value.trim().replace(/^[#＃]+\s*/, '');
                 const filter = () => {
-                    const query = getQuery();
-                    let hasMatch = false;
+                    const name = getName();
+                    const query = normalize(name);
                     getRows().forEach(option => {
                         const matches = searchNames.get(option.dataset.id || '')?.includes(query) ?? false;
                         option.classList.toggle('fn__none', !matches);
                         if (!matches) option.classList.remove('b3-menu__item--current');
-                        hasMatch ||= matches;
                     });
-                    emptyState.classList.toggle('fn__none', hasMatch);
+                    candidate = query && !Array.from(searchNames.values()).includes(query) ? name : '';
+                    createRow.classList.toggle('fn__none', !candidate);
+                    if (!candidate) createRow.classList.remove('b3-menu__item--current');
+                    createRow.querySelector('.b3-menu__label')!.textContent = i18n('newTag') + ' “' + candidate + '”';
                     if (row.parentElement) row.parentElement.scrollTop = 0;
                 };
                 input.addEventListener('input', event => {
@@ -5538,7 +5542,7 @@ export class ProjectKanbanView {
                     const visible = getRows().filter(option => !option.classList.contains('fn__none'));
                     const current = row.parentElement?.querySelector<HTMLElement>(':scope > .b3-menu__item--current');
                     if (current && current !== row && !visible.includes(current)) return;
-                    const selected = current && visible.includes(current) ? current : getQuery() ? visible[0] : undefined;
+                    const selected = current && visible.includes(current) ? current : getName() ? visible[0] ?? (candidate ? createRow : undefined) : undefined;
                     event.preventDefault();
                     event.stopPropagation();
                     selected?.click();
@@ -5550,13 +5554,32 @@ export class ProjectKanbanView {
             label: this.buildTagMenuItemHTML(tag, (task.tagIds || []).includes(tag.id)),
             click: () => this.toggleTaskTag(task, tag.id),
         })), {
-            type: 'empty',
-            label: '',
+            icon: 'iconAdd',
+            label: i18n('newTag'),
             bind: row => {
-                emptyState = row;
-                row.classList.add('kanban-tag-menu-empty', 'fn__none');
-                row.setAttribute('role', 'status');
-                row.textContent = i18n('noMatchingProjectTags');
+                createRow = row;
+                row.classList.add('fn__none');
+            },
+            click: async () => {
+                if (!candidate || saving) return;
+                saving = true;
+                const name = candidate;
+                const projectId = this.getTaskRealProjectId(task) || this.projectId;
+                try {
+                    // 读取失败时不能用空列表覆盖已有标签。
+                    const tags = await this.projectManager.getProjectTags(projectId, true);
+                    let tag = tags.find(item => normalize(item.name) === normalize(name));
+                    if (!tag) {
+                        tag = { id: `tag_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`, name, color: generateRandomColor() };
+                        await this.projectManager.setProjectTags(projectId, [...tags, tag]);
+                    }
+                    await this.toggleTaskTag(task, tag.id, true);
+                } catch (error) {
+                    console.error('Failed to create project tag', error);
+                    showMessage(i18n('createTagFailed'));
+                } finally {
+                    saving = false;
+                }
             },
         }, { type: 'separator' }, editItem];
     }
