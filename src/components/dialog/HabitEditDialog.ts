@@ -1,6 +1,7 @@
 import { setTaskMetadataText } from "../render/taskMetadataIcons";
 import { Dialog, showMessage, platformUtils, openEmoji } from "siyuan";
 import { getBlockByID, getBlockDOM } from "../../api";
+import { BlockBindingDialog } from "./BlockBindingDialog";
 import type { Habit } from "../../utils/habitUtils";
 import { getMonthlyWeekRules, type MonthlyWeekRule } from "../../utils/monthlyRepeat";
 import { getLocalDateTimeString, getLogicalDateString } from "../../utils/dateUtils";
@@ -505,8 +506,14 @@ export class HabitEditDialog {
         blockInput.className = 'b3-text-field';
         blockInput.placeholder = i18n("habitBoundBlockPlaceholder");
         blockInput.value = this.habit?.blockId || '';
-        blockInput.style.cssText = 'flex: 1;';
+        blockInput.style.cssText = 'flex: 1; min-width: 0;';
         blockInput.spellcheck = false;
+
+        const bindBlockBtn = document.createElement('button');
+        bindBlockBtn.type = 'button';
+        bindBlockBtn.className = 'b3-button b3-button--outline ariaLabel';
+        bindBlockBtn.setAttribute('aria-label', [i18n("newDocument"), i18n("newHeading"), i18n("bindBlock")].join(' / '));
+        bindBlockBtn.innerHTML = '<svg class="b3-button__icon"><use xlink:href="#iconAdd"></use></svg>';
 
         const copyBtn = document.createElement('button');
         copyBtn.type = 'button';
@@ -521,6 +528,7 @@ export class HabitEditDialog {
         clearBtn.textContent = i18n("clearBlock");
 
         blockInputRow.appendChild(blockInput);
+        blockInputRow.appendChild(bindBlockBtn);
         blockInputRow.appendChild(copyBtn);
         blockInputRow.appendChild(clearBtn);
 
@@ -761,6 +769,17 @@ export class HabitEditDialog {
         });
 
         // 绑定块按钮事件
+        bindBlockBtn.addEventListener('click', () => {
+            const dialog = new BlockBindingDialog(this.plugin, (blockId) => {
+                blockInput.value = blockId;
+                blockInput.dispatchEvent(new Event('input'));
+            }, {
+                defaultTab: 'document',
+                defaultTitle: titleInput?.value.trim() || ''
+            });
+            dialog.show();
+        });
+
         copyBtn.addEventListener('click', async () => {
             try {
                 const raw = blockInput.value?.trim();
