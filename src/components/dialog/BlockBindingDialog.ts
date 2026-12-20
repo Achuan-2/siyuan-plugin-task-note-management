@@ -71,7 +71,7 @@ export class BlockBindingDialog {
      * 显示对话框
      */
     public show() {
-        this.dialog.element.style.zIndex = "999";
+        // 保留思源分配的层级，让移动端的 select 菜单显示在对话框上方。
         this.initializeEventListeners();
         // 切换到默认标签页
         this.switchTab(this.defaultTab);
