@@ -345,6 +345,18 @@ export class BlockRemindersDialog {
                 onTimeClick: (task: any) => {
                     void this.openEditDialog(task);
                 },
+                onProjectClick: (task: any) => {
+                    const entry = projectCache.get(task.id);
+                    if (!entry?.project) {
+                        showMessage(i18n("projectNotExist"));
+                        return;
+                    }
+                    const { project, customGroup } = entry;
+                    this.plugin.openProjectKanbanTab(project.id, project.title, {
+                        initialCustomGroupId: customGroup?.archived ? undefined : customGroup?.id
+                    });
+                    this.dialog.destroy();
+                },
                 onMilestoneClick: (task: any) => {
                     const milestone = task.milestoneId ? this.milestoneMap.get(task.milestoneId) : null;
                     if (milestone?.blockId) {

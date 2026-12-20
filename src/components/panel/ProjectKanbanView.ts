@@ -77,6 +77,7 @@ interface KanbanSortConfigProjectData {
 }
 
 interface ProjectKanbanViewOptions {
+    initialCustomGroupId?: string;
     aggregateProjectIds?: string[];
     aggregateTitle?: string;
     folderId?: string;
@@ -740,9 +741,17 @@ export class ProjectKanbanView {
         await Promise.all([this.loadKanbanMode(), this.loadKanbanSortConfig()]);
         if (this.disposed) return;
 
+        const groupId = this.viewOptions.initialCustomGroupId;
+        if (groupId && this.customGroupTabsMode) {
+            this.activeCustomGroupTabId = groupId;
+        }
         this.initUI();
         await this.loadTasks();
         if (this.disposed) return;
+        if (groupId) {
+            this.container.querySelector(`.kanban-column-custom-group-${CSS.escape(groupId)}`)
+                ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
 
         // 监听提醒更新事件（使用防抖加载以避免频繁重绘导致滚动重置）
         // 只有外部触发的事件才重新加载任务
