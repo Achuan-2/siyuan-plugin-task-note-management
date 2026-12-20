@@ -442,6 +442,7 @@ test('看板通知阶段只排队，不在防抖前重复读取，仍忽略自�
     const delays = [];
     const board = Object.assign(new Board(), {
         lifecycle: { listen: (_target, name, handler) => handlers.set(name, handler) },
+        viewOptions: {},
         kanbanInstanceId: 'self', categoryManager: { initialize: async () => {} },
         loadProject: async () => { projectLoads++; }, loadKanbanMode: async () => {}, loadKanbanSortConfig: async () => {},
         initUI: () => {}, loadTasks: async () => {}, checkVip: () => {},

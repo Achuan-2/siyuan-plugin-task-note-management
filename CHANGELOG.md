@@ -1,3 +1,29 @@
+## v7.3.8 / 20261220
+
+- 🔗 块绑定
+  - 修复手机端新建标题时，绑定块窗口遮挡标题层级和插入位置菜单，导致无法选择的问题。
+  - 修复点击块绑定任务的项目分组标签无响应的问题。
+- 🏷️ 项目看板
+  - 支持在任务标签菜单中直接新建标签并添加到当前任务。
+  - 修复手机端标签菜单选项留白过多的问题。
+  - 修正归档和取消归档项目分组时的提示信息。
+- 🌱 习惯
+  - 编辑习惯时可直接新建文档或标题并绑定到该习惯。
+  - 去掉习惯侧栏中累计和连续打卡天数后的冒号。
+
+---
+
+- 🔗 Block binding
+  - Fixed an issue on mobile where the binding dialog covered the heading level and insertion position menus when creating a heading.
+  - Fixed unresponsive project group labels on tasks linked to blocks.
+- 🏷️ Project board
+  - Create a tag from the task’s tag menu and apply it to the current task in one step.
+  - Removed excess space in the tag menu on mobile.
+  - Corrected notifications when archiving and restoring project groups.
+- 🌱 Habits
+  - Create and link a document or heading while editing a habit.
+  - Removed the colons from the total and consecutive check-in counts in the habit sidebar.
+
 ## v7.3.7 / 20261219
 
 - 📝 任务创建
