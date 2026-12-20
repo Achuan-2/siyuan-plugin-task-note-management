@@ -552,13 +552,14 @@ export async function loadAndDisplayGroups(view: any, container: HTMLElement) {
                     const currentGroups = await projectManager.getProjectCustomGroups(view.projectId);
                     const groupIndex = currentGroups.findIndex((g: any) => g.id === group.id);
                     if (groupIndex !== -1) {
-                        currentGroups[groupIndex].archived = !group.archived;
+                        const nextArchived = !group.archived;
+                        currentGroups[groupIndex].archived = nextArchived;
                         await projectManager.setProjectCustomGroups(view.projectId, currentGroups);
                         await loadAndDisplayGroups(view, container);
                         view.queueLoadTasks();
-                        showMessage(group.archived
-                            ? (i18n('groupUnarchived') || '分组已取消归档')
-                            : (i18n('groupArchived') || '分组已归档'));
+                        showMessage(nextArchived
+                            ? (i18n('groupArchived') || '分组已归档')
+                            : (i18n('groupUnarchived') || '分组已取消归档'));
                         view.dispatchReminderUpdate();
                     }
                 } catch (error) {
