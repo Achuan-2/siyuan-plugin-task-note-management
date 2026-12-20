@@ -1102,6 +1102,11 @@
     overscroll-behavior: contain;
 }
 
+// 手机菜单默认使用 break-spaces，会把标签模板的缩进和换行渲染成空行。
+.b3-menu--sheet [data-id^="kanban-tag-menu-option-"] > .b3-menu__label {
+    white-space: normal;
+}
+
 .kanban-tag-menu-search {
     position: sticky;
     top: 0;
