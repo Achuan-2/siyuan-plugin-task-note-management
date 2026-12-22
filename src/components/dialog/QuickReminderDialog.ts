@@ -6,6 +6,7 @@ import { ProjectManager } from "../dataManager/projectManager";
 import { HabitGroupManager } from "../dataManager/habitGroupManager";
 import { i18n } from "../../pluginInstance";
 import { applyProjectTagColor } from "../../utils/projectTagColor";
+import { generateRandomColor } from "../../utils/uiUtils";
 import { RepeatSettingsDialog, RepeatConfig } from "./RepeatSettingsDialog";
 import { solarToLunar } from "../../utils/lunarUtils";
 import { ProjectSelectorPopup } from "./ProjectSelectorPopup";
@@ -3876,16 +3877,16 @@ export class QuickReminderDialog {
 
         try {
             const tags = await this.projectManager.getProjectTags(projectId);
-            if (this.dialog?.element !== dialog || project.value !== projectId || !tags.length) return;
+            if (this.dialog?.element !== dialog || project.value !== projectId) return;
             if (this.readOnly && !tags.some(tag => this.selectedTagIds.includes(tag.id))) return;
-            this.renderTaskTagPicker(container, tags);
+            this.renderTaskTagPicker(container, tags, projectId);
             group.style.display = '';
         } catch (error) {
             console.error("Failed to load project tags:", error);
         }
     }
 
-    private renderTaskTagPicker(container: HTMLElement, tags: Array<{ id: string; name: string; color: string }>) {
+    private renderTaskTagPicker(container: HTMLElement, tags: Array<{ id: string; name: string; color: string }>, projectId: string) {
         container.innerHTML = `
             <div class="quick-task-tags__row">
                 <div class="quick-task-tags__selected"></div>
@@ -3919,26 +3920,66 @@ export class QuickReminderDialog {
             return chip;
         };
 
-        const normalize = (name: string) => name.normalize('NFKC').toLowerCase();
+        const normalize = (name: string) => name.trim().normalize('NFKC').toLowerCase();
+        const selectTag = (id: string) => {
+            if (!this.selectedTagIds.includes(id)) this.selectedTagIds.push(id);
+            if (search) {
+                search.value = '';
+                search.focus();
+            }
+            renderSelected();
+            renderResults();
+        };
+        let saving = false;
+        const createTag = async (name: string) => {
+            if (saving || !search) return;
+            saving = true;
+            search.disabled = true;
+            try {
+                const latest = await this.projectManager.getProjectTags(projectId, true);
+                let tag = latest.find(item => normalize(item.name) === normalize(name));
+                if (!tag) {
+                    tag = { id: `tag_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`, name, color: generateRandomColor() };
+                    const updated = [...latest, tag];
+                    await this.projectManager.setProjectTags(projectId, updated);
+                    tags = updated;
+                } else {
+                    tags = latest;
+                }
+                // 切换项目或关闭弹窗后，旧选择器不能再修改任务。
+                if (this.dialog?.element.contains(search)) {
+                    search.disabled = false;
+                    selectTag(tag.id);
+                }
+            } catch (error) {
+                console.error('Failed to create project tag', error);
+                showMessage(i18n('createTagFailed'));
+            } finally {
+                saving = false;
+                search.disabled = false;
+            }
+        };
         const renderResults = () => {
             if (!picker || picker.hidden || !search || !results) return;
-            const query = normalize(search.value).trim().replace(/^#+\s*/, '');
+            const name = search.value.trim().replace(/^[#＃]+\s*/, '');
+            const query = normalize(name);
             const matches = tags.filter(tag => !this.selectedTagIds.includes(tag.id) && normalize(tag.name).includes(query));
             results.replaceChildren(...matches.map(tag => {
                 const option = document.createElement('button');
                 option.type = 'button';
                 option.className = 'b3-menu__item';
                 option.append(makeChip(tag));
-                option.onclick = () => {
-                    this.selectedTagIds.push(tag.id);
-                    search.value = '';
-                    search.focus();
-                    renderSelected();
-                    renderResults();
-                };
+                option.onclick = () => selectTag(tag.id);
                 return option;
             }));
-            if (!matches.length) {
+            if (query && !tags.some(tag => normalize(tag.name) === query)) {
+                const create = document.createElement('button');
+                create.type = 'button';
+                create.className = 'b3-menu__item';
+                create.textContent = i18n('newTag') + ' “' + name + '”';
+                create.onclick = () => createTag(name);
+                results.append(create);
+            } else if (!matches.length) {
                 const empty = document.createElement('div');
                 empty.className = 'quick-task-tags__empty';
                 empty.textContent = i18n(query ? 'noMatchingProjectTags' : 'noAvailableTaskTags');
