@@ -159,7 +159,7 @@ export class PomodoroTimer {
     private currentCircumference: number = 2 * Math.PI * 36; // 当前圆周长度，用于进度计算
     private isMiniMode: boolean = false; // BrowserWindow 迷你模式状态
     private isDocked: boolean = false; // BrowserWindow 吸附模式状态
-    private browserWindowModeInitialized: boolean = false;
+    private windowModeInitialized: boolean = false;
     private isAlwaysOnTopPinned: boolean = true; // BrowserWindow 是否置顶
     private normalWindowBounds: { x: number; y: number; width: number; height: number } | null = null; // 保存正常窗口位置和大小
     private miniWindowBounds: { x: number; y: number; width: number; height: number } | null = null; // 保存迷你窗口位置和大小
@@ -250,7 +250,7 @@ export class PomodoroTimer {
         }
 
         if (orphanedWindow) {
-            this.browserWindowModeInitialized = true;
+            this.windowModeInitialized = true;
             PomodoroTimer.browserWindowInstance = orphanedWindow;
             this.container = orphanedWindow;
             PomodoroTimer.browserWindowTimer = this;
@@ -357,7 +357,7 @@ export class PomodoroTimer {
      */
     private applyInheritedWindowSettings(inheritState: any) {
         if (inheritState.isDocked !== undefined || inheritState.isMiniMode !== undefined) {
-            this.browserWindowModeInitialized = true;
+            this.windowModeInitialized = true;
         }
         // 保存继承的窗口位置信息（稍后在窗口创建后应用）
         if (inheritState.windowBounds) {
@@ -4338,6 +4338,13 @@ export class PomodoroTimer {
                 this.ensureDomContainerWithinBounds();
             };
             window.addEventListener('resize', this.domResizeListener);
+
+            this.initializeWindowMode();
+            if (this.isDocked) {
+                this.enterDOMWindowDock();
+            } else if (this.isMiniMode) {
+                this.minimize();
+            }
         }
 
         // 更新显示
@@ -4928,6 +4935,7 @@ export class PomodoroTimer {
         }
 
         this.isMinimized = true;
+        this.isMiniMode = true;
         this.applyDomMinimizedStyle();
         const miniStyle = this.getMiniWindowStyle();
 
@@ -4969,6 +4977,7 @@ export class PomodoroTimer {
         }
 
         this.isMinimized = false;
+        this.isMiniMode = false;
 
         // 如果之前有保存过 normal 窗口位置，恢复到该位置
         if (this.domNormalPosition) {
@@ -9186,12 +9195,12 @@ export class PomodoroTimer {
         }
     }
 
-    private initializeBrowserWindowMode() {
+    private initializeWindowMode() {
         // 默认模式只用于首次创建，后续重建和任务继承保留当前窗口模式。
-        if (this.browserWindowModeInitialized) return;
+        if (this.windowModeInitialized) return;
         this.isMiniMode = this.settings.pomodoroDefaultWindowMode === 'mini';
         this.isDocked = this.settings.pomodoroDefaultWindowMode === 'docked';
-        this.browserWindowModeInitialized = true;
+        this.windowModeInitialized = true;
     }
 
     private disableBrowserWindowMaximize(pomodoroWindow: any) {
@@ -9244,7 +9253,7 @@ export class PomodoroTimer {
                     try {
                         // 只有在没有继承状态时，才从旧实例复制模式状态
                         // 如果有继承状态（通过applyInheritedState设置），则保持继承的状态
-                        const hasInheritedState = this.browserWindowModeInitialized;
+                        const hasInheritedState = this.windowModeInitialized;
 
                         if (!hasInheritedState) {
                             // 复制吸附/迷你与窗口 bounds 状态，保证新实例反映实际窗口行为
@@ -9271,7 +9280,7 @@ export class PomodoroTimer {
                 }
 
                 // 更新当前实例引用
-                this.browserWindowModeInitialized = true;
+                this.windowModeInitialized = true;
                 PomodoroTimer.browserWindowTimer = this;
                 this.container = pomodoroWindow;
 
@@ -9284,7 +9293,7 @@ export class PomodoroTimer {
             }
 
             // 创建新窗口
-            this.initializeBrowserWindowMode();
+            this.initializeWindowMode();
 
             const screen = remote.screen || electron.screen;
             if (!screen) {
@@ -9969,7 +9978,7 @@ document.body.classList.remove('docked-mode');
                 }
 
                 PomodoroTimer.browserWindowInstance = win;
-                this.browserWindowModeInitialized = true;
+                this.windowModeInitialized = true;
                 this.container = win;
                 PomodoroTimer.browserWindowTimer = this;
 
@@ -12720,9 +12729,6 @@ document.body.classList.remove('mini-mode');
                     const host = document.createElement('div');
                     document.body.appendChild(host);
                     this.createDOMWindow(host);
-                    if (this.isDocked) {
-                        this.enterDOMWindowDock();
-                    }
                     this.isWindowClosed = false;
                     if (PomodoroTimer.browserWindowTimer === this) {
                         PomodoroTimer.browserWindowTimer = null;
