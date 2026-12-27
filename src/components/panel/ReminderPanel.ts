@@ -5953,7 +5953,7 @@ export class ReminderPanel {
                 if (!element || !this.remindersContainer.contains(element)) return null;
                 const task = this.currentRemindersCache.find(item => item.id === element.dataset.reminderId);
                 if (!task) return null;
-                const draggable = !this.isMultiSelectMode && !this.isDragDisabledBySortMode() && !this.selectionOptions;
+                const draggable = (!this.isMultiSelectMode || this.selectedReminderIds.has(task.id)) && !this.isDragDisabledBySortMode() && !this.selectionOptions;
                 return { element, task, title: task.title || '', draggable };
             },
             onStart: ({ element, task }) => {
@@ -5995,7 +5995,7 @@ export class ReminderPanel {
     }
 
     private getMobileTaskDropTarget(task: any, point: TaskDragPoint) {
-        if (this.disposed || this.isMultiSelectMode) return null;
+        if (this.disposed || (this.isMultiSelectMode && !this.selectedReminderIds.has(task.id))) return null;
         const element = document.elementFromPoint(point.clientX, point.clientY)
             ?.closest<HTMLElement>('.reminder-item[data-reminder-id]');
         if (!element || !this.remindersContainer.contains(element)) return null;
@@ -6098,6 +6098,8 @@ export class ReminderPanel {
                 if (this.canDropHere(this.draggedReminder, targetReminder, isSetParent)) {
                     e.dataTransfer.dropEffect = 'move';
                     this.showDropIndicator(element, e);
+                } else {
+                    this.hideDropIndicator();
                 }
             }
         });
@@ -7256,18 +7258,11 @@ export class ReminderPanel {
             return false;
         }
 
+        const batch = this.isBatchDrag(draggedReminder);
         if (isSetParent) {
-            // 设置父子关系时的额外检查
-            // 订阅任务不支持设置父子关系
-            if (draggedReminder.isSubscribed || targetReminder.isSubscribed) {
-                return false;
-            }
-
-            // 检查是否会造成循环引用
-            if (this.wouldCreateCycle(draggedReminder.id, targetReminder.id)) {
-                return false;
-            }
+            return !!this.getDropChildIds(draggedReminder, targetReminder);
         } else {
+            if (batch) return false;
             // 排序时的检查
             if (!this.isSameNonPrioritySortGroup(draggedReminder, targetReminder)) {
                 return false;
@@ -7461,45 +7456,65 @@ export class ReminderPanel {
         }
     }
 
-    // 新增：设置父子关系
-    private async setParentRelation(childReminder: any, parentReminder: any) {
-        try {
-            const reminderData = await getAllReminders(this.plugin, undefined, false, 'sidebar');
+    private isBatchDrag(source: any): boolean {
+        return this.isMultiSelectMode && this.selectedReminderIds.size > 1 && this.selectedReminderIds.has(source.id);
+    }
 
-            // 子任务若为重复实例，仍修改其原始任务记录；父任务则保留当前渲染实例 ID，
-            // 这样普通任务拖到重复实例后只会成为该实例的单次子任务。
-            const childId = childReminder.isRepeatInstance ? childReminder.originalId : childReminder.id;
-            const parentId = parentReminder.id;
-            const storedParentId = ((parentReminder.isRepeatInstance || parentReminder.isSpanningTodayCompletedInstance) && parentReminder.originalId)
-                ? parentReminder.originalId
-                : parentId;
+    private getDropStorageId(task: any): string {
+        return (task.isRepeatInstance || task.isSpanningTodayCompletedInstance) && task.originalId
+            ? task.originalId : task.id;
+    }
 
-            if (!reminderData[childId]) {
-                throw new Error(i18n("subtaskMissing"));
-            }
-            if (!reminderData[storedParentId]) {
-                throw new Error(i18n("parentTaskNotExist"));
-            }
-
-            // 更新子任务的 parentId
-            reminderData[childId].parentId = parentId;
-
-            // 如果父任务有 projectId，则自动赋值给子任务
-            const parentProjectId = parentReminder.projectId || reminderData[storedParentId].projectId;
-            if (parentProjectId) {
-                reminderData[childId].projectId = parentProjectId;
-            }
-
-            await saveReminders(this.plugin, reminderData);
-
-            // 触发刷新以重新渲染整个列表（因为层级结构变化需要重新渲染）
-            window.dispatchEvent(new CustomEvent('reminderUpdated', { detail: { source: this.panelId } }));
-            await this.loadReminders();
-
-        } catch (error) {
-            console.error("Failed to set parent-child relationship:", error);
-            throw error;
+    // 悬停和保存共用校验。沿目标的祖先链检查一次，避免为每个选中项遍历整个列表。
+    private getDropChildIds(source: any, target: any, data?: Record<string, any>): Set<string> | null {
+        if (target.isSubscribed || source.isSubscribed) return null;
+        const visible = new Map(this.currentRemindersCache.map(task => [task.id, task] as const));
+        const ids = this.isBatchDrag(source) ? this.selectedReminderIds : [source.id];
+        const children = new Set<string>();
+        for (const id of ids) {
+            const task = id === source.id ? source : visible.get(id) || this.allRemindersMap.get(id);
+            if (!task || task.isSubscribed) return null;
+            const childId = this.getDropStorageId(task);
+            if (data && (!data[childId] || data[childId].isSubscribed)) return null;
+            children.add(childId);
         }
+
+        const visited = new Set<string>();
+        let id = target.id;
+        while (id) {
+            if (visited.has(id)) return null;
+            visited.add(id);
+            const task = id === target.id ? target : visible.get(id) || this.allRemindersMap.get(id);
+            const key = task ? this.getDropStorageId(task) : parseReminderInstanceId(id)?.originalId || id;
+            if (children.has(key) || children.has(id)) return null;
+            id = data?.[key] ? data[key].parentId : task?.parentId;
+        }
+        return children;
+    }
+
+    private async setParentRelation(source: any, parent: any) {
+        const batch = this.isBatchDrag(source);
+        const children = this.getDropChildIds(source, parent);
+        if (!children) return;
+
+        const data = await getAllReminders(this.plugin, undefined, false, 'sidebar');
+        const storedParent = data[this.getDropStorageId(parent)];
+        if (!storedParent) throw new Error(i18n("parentTaskNotExist"));
+        const checked = this.getDropChildIds(source, parent, data);
+        if (!checked || checked.size !== children.size || [...children].some(id => !checked.has(id))) {
+            throw new Error(i18n("operationFailed"));
+        }
+
+        // 子任务修改原始记录，父任务保留实例 ID，支持挂到某一次重复任务下。
+        const projectId = parent.projectId || storedParent.projectId;
+        for (const id of children) {
+            data[id].parentId = parent.id;
+            if (projectId) data[id].projectId = projectId;
+        }
+        await saveReminders(this.plugin, data);
+        if (batch) this.exitPanelMultiSelectMode();
+        window.dispatchEvent(new CustomEvent('reminderUpdated', { detail: { source: this.panelId } }));
+        await this.loadReminders();
     }
 
     // 新增：只更新DOM顺序，不刷新整个列表
