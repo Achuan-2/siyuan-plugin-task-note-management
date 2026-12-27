@@ -102,7 +102,7 @@ function environment(initialTasks = [{ id: 'a', title: 'A', sort: 0 }, { id: 'b'
     const source = ts.createSourceFile(filename, fs.readFileSync(path.join(rootPath, filename), 'utf8'), ts.ScriptTarget.Latest, true);
     const names = ['ensureMobileTaskDrag', 'getMobileTaskDropTarget', 'addDragFunctionality', 'isDragDisabledBySortMode',
         'canDropHere', 'wouldCreateCycle', 'isSameNonPrioritySortGroup', 'getNonPrioritySortGroupKey', 'getDropType',
-        'handleDrop', 'setParentRelation', 'removeParentRelation', 'isSameLevelSort', 'reorderReminders', 'reorderPriorityGroup', 'updateItemSort'];
+        'handleDrop', 'isBatchDrag', 'getDropStorageId', 'getDropChildIds', 'setParentRelation', 'removeParentRelation', 'isSameLevelSort', 'reorderReminders', 'reorderPriorityGroup', 'updateItemSort'];
     const methods = source.statements.find(node => ts.isClassDeclaration(node) && node.name.text === 'ReminderPanel').members
         .filter(node => names.includes(node.name?.getText(source))).map(node => node.getText(source)).join('\n');
     const state = { data: Object.fromEntries(initialTasks.map(task => [task.id, clone(task)])), writes: 0, loads: 0, errors: [], indicator: null };
@@ -298,3 +298,28 @@ for (const reason of ['touchcancel', 'pointercancel', 'blur', 'hidden', 'multi',
         assert.equal(f.root.listenerCount, 0);
     });
 }
+
+test('多选拖到任务中间一次保存，选中项和排序边缘不能作为目标', async () => {
+    const f = environment([{ id: 'a' }, { id: 'b', projectId: 'project' }, { id: 'c' }]);
+    f.panel.isMultiSelectMode = true;
+    f.panel.selectedReminderIds = new Set(['c', 'a']);
+    f.panel.exitPanelMultiSelectMode = () => { f.panel.isMultiSelectMode = false; };
+    f.send('touchstart');
+    f.advance(460);
+    for (const y of [300, 165]) {
+        f.send('touchmove', { y });
+        f.frame();
+        assert.equal(f.state.indicator, null);
+    }
+    f.send('touchmove', { y: 200 });
+    f.frame();
+    assert.deepEqual(f.state.indicator, { id: 'b', type: 'set-parent' });
+    f.send('touchend', { y: 200 });
+    await f.settle();
+    for (const id of ['a', 'c']) {
+        assert.equal(f.state.data[id].parentId, 'b');
+        assert.equal(f.state.data[id].projectId, 'project');
+    }
+    assert.equal(f.state.writes, 1);
+    assert.equal(f.panel.isMultiSelectMode, false);
+});

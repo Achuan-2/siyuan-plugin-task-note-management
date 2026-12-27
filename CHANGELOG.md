@@ -1,3 +1,21 @@
+## v7.3.9 / 20261227
+
+- 📋 任务侧栏
+  - 多选任务后，将任一选中任务拖到目标任务的中间区域，即可将所选任务批量设为其子任务。
+- 🏷️ 项目标签
+  - 创建或编辑任务时，可以搜索已有项目标签，也可以直接新建标签。
+- 🍅 番茄钟
+  - 修复手机端番茄钟悬浮窗默认 Mini 样式不生效的问题。
+
+---
+
+- 📋 Task sidebar
+  - Drag any selected task onto the center of another task to make all selected tasks its subtasks.
+- 🏷️ Project tags
+  - Search for existing project tags or create new ones while creating or editing a task.
+- 🍅 Pomodoro
+  - Fixed an issue on mobile where the floating timer ignored the default Mini style.
+
 ## v7.3.8 / 20261220
 
 - 🔗 块绑定
