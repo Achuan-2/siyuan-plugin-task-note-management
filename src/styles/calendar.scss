@@ -944,6 +944,7 @@
 /* 移动端长按选中事件后的高亮与整边触控调整区，便于沿上下/左右整条边框拖拽起止日期或时段 */
 @media (hover: none), (pointer: coarse) {
     .TN-reminder-calendar-view .fc-event {
+        touch-action: manipulation;
         -webkit-touch-callout: none;
         -webkit-user-select: none;
         user-select: none;

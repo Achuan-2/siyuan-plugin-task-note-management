@@ -2067,6 +2067,8 @@ export class CalendarView {
             selectOverlap: true,
             longPressDelay: 250,
             eventLongPressDelay: 220,
+            // 首次轻点会选中事件，第二次轻点仍需等待长按后才能进入拖动。
+            delaySelectedEventDrag: this.isMobileCalendarClient(),
             selectLongPressDelay: 250,
             eventResizableFromStart: true, // 允许从事件顶部拖动调整开始时间
             locale: window.siyuan.config.lang.toLowerCase().replace('_', '-'),
@@ -2474,7 +2476,7 @@ export class CalendarView {
 
                 info.el.addEventListener('contextmenu', (e) => {
                     e.preventDefault();
-                    // 移动端/触控长按期间忽略系统 ~500ms contextmenu，改由 850ms 静止长按弹出菜单
+                    // 触控长按由静止计时器统一弹出菜单，避免系统 contextmenu 重复触发。
                     if (this.mobileEventTouchSession || Date.now() < this.suppressCalendarClickUntil || this.isMobileCalendarClient()) return;
                     this.showEventContextMenu(e, info.event).catch((err) => {
                         console.error("Failed to show event context menu:", err);
@@ -4138,10 +4140,9 @@ export class CalendarView {
         return true;
     }
 
-    /** 移动端日历事件触控：短按选中并展示整边调整区，按住 220ms 拖动移动事件，持续按住 850ms 未明显移动弹出上下文菜单。 */
+    /** 移动端日历事件触控：短按选中，按住 220ms 后可拖动，持续静止长按弹出菜单。 */
     private setupMobileEventTouchInteractions(calendarEl: HTMLElement): void {
         const moveThresholdPx = 8;
-        const contextMenuDelayMs = 850;
 
         this.lifecycle.listen(calendarEl, 'touchstart', (event: TouchEvent) => {
             this.cancelMobileEventContextMenuTimer();
@@ -4153,9 +4154,11 @@ export class CalendarView {
                 this.clearMobileEventSelection();
                 return;
             }
+            const isTimeGridEvent = touchedEventEl.classList.contains('fc-v-event');
             if (target.closest('.fc-event-resizer')) {
                 if (this.mobileSelectedEventId) this.keepMobileEventSelected(this.mobileSelectedEventId);
-                return;
+                // 时间轴上下手柄也支持静止长按，实际拖动时由 eventResizeStart 取消计时。
+                if (!isTimeGridEvent) return;
             }
             if (target.closest('button, input, textarea, select, .reminder-calendar-event-checkbox, .task-title-link')) return;
             // FullCalendar 的事件节点本身就是 <a class="fc-event">，仅排除事件内部的普通链接
@@ -4191,6 +4194,7 @@ export class CalendarView {
                 },
             };
             this.mobileEventTouchSession = session;
+            const contextMenuDelayMs = isTimeGridEvent ? 550 : 850;
             this.mobileEventContextTimer = this.lifecycle.timeout(() => {
                 this.mobileEventContextTimer = 0;
                 if (this.mobileEventTouchSession !== session || this.disposed) return;
@@ -4204,7 +4208,7 @@ export class CalendarView {
                     console.error("Failed to show event context menu:", err);
                 });
             }, contextMenuDelayMs);
-        }, { passive: true });
+        }, { capture: true, passive: true });
 
         const handleMoveEvent = (event: TouchEvent) => {
             const session = this.mobileEventTouchSession;
@@ -7016,7 +7020,8 @@ export class CalendarView {
             this.eventClickTimeout = null;
         }
 
-        if (timeDiff < 400 && isSameEvent) {
+        const doubleClickDelayMs = 400;
+        if (timeDiff < doubleClickDelayMs && isSameEvent) {
             // 双击：打开编辑弹窗
             this.lastEventClickTime = 0;
             this.lastEventClickId = null;
@@ -7026,7 +7031,8 @@ export class CalendarView {
 
         // 移动端短按未选中的可调整事件时，直接进入选中态以显示上下/左右边框时间长度调整手柄
         const props = info.event.extendedProps || {};
-        const canSelectForTouchResize = this.isMobileCalendarClient()
+        const isMobile = this.isMobileCalendarClient();
+        const canSelectForTouchResize = isMobile
             && props.type !== 'pomodoro'
             && (!props.isSubscribed || (isWritableSubscriptionType(props.subscriptionType) && props.caldavEditable))
             && (!props.isHabit || props.type === 'habitReminderTime' || props.type === 'habitCheckInTime');
@@ -7046,7 +7052,7 @@ export class CalendarView {
             this.lastEventClickId = null;
             this.eventClickTimeout = null;
             await this.executeSingleClickEventAction(info);
-        }, 250);
+        }, isMobile ? doubleClickDelayMs : 250);
     }
 
     private async openEventEditDialog(calendarEvent: any) {
