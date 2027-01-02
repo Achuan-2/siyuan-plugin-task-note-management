@@ -172,7 +172,9 @@ export class CalendarView {
     private allDayReorderPromise: Promise<void> | null = null; // 串行化全天重排序与 eventDrop 保存
     private calendarEventElMap: WeakMap<HTMLElement, any> = new WeakMap();
     private mobileEventContextTimer: number = 0;
+    private readonly mobileEventMoveThresholdPx = 8;
     private mobileEventTouchSession: {
+        menuOpened: boolean;
         touchId: number;
         startX: number;
         startY: number;
@@ -2067,8 +2069,9 @@ export class CalendarView {
             selectOverlap: true,
             longPressDelay: 250,
             eventLongPressDelay: 220,
-            // 首次轻点会选中事件，第二次轻点仍需等待长按后才能进入拖动。
+            // 时间轴先点选再拖动，全天和月视图仍长按拖动。
             delaySelectedEventDrag: this.isMobileCalendarClient(),
+            timeGridTouchDragMinDistance: this.isMobileCalendarClient() ? this.mobileEventMoveThresholdPx : 0,
             selectLongPressDelay: 250,
             eventResizableFromStart: true, // 允许从事件顶部拖动调整开始时间
             locale: window.siyuan.config.lang.toLowerCase().replace('_', '-'),
@@ -2223,6 +2226,9 @@ export class CalendarView {
             eventContent: this.renderEventContent.bind(this),
             eventClick: this.handleEventClick.bind(this),
             eventDragStart: (info) => {
+                if (this.isMobileCalendarClient() && info.el.classList.contains('fc-v-event')) {
+                    this.cancelMobileEventContextMenuTimer();
+                }
                 this.isDragging = true;
                 this.forceHideTooltip();
                 this.triggerMobileTouchHaptic();
@@ -2483,7 +2489,8 @@ export class CalendarView {
                     });
                 });
 
-                // 改进的鼠标悬浮事件监听器 - 添加延迟显示
+                // 手机端只响应轻点，忽略长按产生的模拟鼠标事件。
+                if (this.isMobileCalendarClient()) return;
                 info.el.addEventListener('mouseenter', (e) => {
                     this.handleEventMouseEnter(e, info.event);
                 });
@@ -4076,6 +4083,8 @@ export class CalendarView {
             this.mobileEventContextTimer = 0;
         }
         const session = this.mobileEventTouchSession;
+        // 长按后松手仍可能合成 click，避免按住超过菜单抑制时间后又弹出信息卡。
+        if (session?.menuOpened) this.suppressCalendarClickUntil = Date.now() + 600;
         this.mobileEventTouchSession = null;
         session?.cleanupTarget?.();
     }
@@ -4140,12 +4149,20 @@ export class CalendarView {
         return true;
     }
 
-    /** 移动端日历事件触控：短按选中，按住 220ms 后可拖动，持续静止长按弹出菜单。 */
+    /** 时间轴短按选中后拖动，静止长按只弹菜单。 */
     private setupMobileEventTouchInteractions(calendarEl: HTMLElement): void {
-        const moveThresholdPx = 8;
+        const moveThresholdPx = this.mobileEventMoveThresholdPx;
+        calendarEl.classList.toggle('tn-touch-timegrid', this.isMobileCalendarClient());
+        if (this.isMobileCalendarClient()) {
+            this.lifecycle.listen(document, 'pointerdown', (event: PointerEvent) => {
+                if (this.tooltip && !this.tooltip.contains(event.target as Node)) this.forceHideTooltip();
+            }, true);
+            this.lifecycle.listen(calendarEl, 'scroll', () => this.forceHideTooltip(), true);
+        }
 
         this.lifecycle.listen(calendarEl, 'touchstart', (event: TouchEvent) => {
             this.cancelMobileEventContextMenuTimer();
+            this.forceHideTooltip();
             if (this.disposed || event.touches.length !== 1) return;
             const target = event.target instanceof Element ? event.target : (event.target as Node | null)?.parentElement;
             if (!target) return;
@@ -4173,7 +4190,11 @@ export class CalendarView {
             if (!calendarEvent || calendarEvent.extendedProps?.type === 'pomodoroDailySummary') return;
 
             const touch = event.touches[0];
-            const onTargetMove = (moveEvent: TouchEvent) => handleMoveEvent(moveEvent);
+            const onTargetMove = (moveEvent: TouchEvent) => {
+                // 菜单弹出后，同一次按压的后续移动不能再交给 FullCalendar。
+                if (session.menuOpened) moveEvent.stopImmediatePropagation();
+                else handleMoveEvent(moveEvent);
+            };
             const onTargetEnd = () => this.cancelMobileEventContextMenuTimer();
             const rawTarget = event.target as EventTarget | null;
             // 在原始 touchstart 目标上直接监听 touchmove/touchend/touchcancel，避免 FullCalendar 拖拽重绘导致节点脱离 DOM 后 document 收不到后续事件
@@ -4182,6 +4203,7 @@ export class CalendarView {
             rawTarget?.addEventListener?.('touchcancel', onTargetEnd, { passive: true });
 
             const session = {
+                menuOpened: false,
                 touchId: touch.identifier,
                 startX: touch.clientX,
                 startY: touch.clientY,
@@ -4200,8 +4222,7 @@ export class CalendarView {
                 if (this.mobileEventTouchSession !== session || this.disposed) return;
                 const menuPoint = { ...session.point };
                 const targetEvent = session.event;
-                this.mobileEventTouchSession = null;
-                session.cleanupTarget?.();
+                session.menuOpened = true;
                 this.clearMobileEventSelection(true);
                 this.suppressCalendarClickUntil = Date.now() + 600;
                 this.showEventContextMenu(menuPoint, targetEvent).catch((err) => {
@@ -4212,7 +4233,7 @@ export class CalendarView {
 
         const handleMoveEvent = (event: TouchEvent) => {
             const session = this.mobileEventTouchSession;
-            if (!session) return;
+            if (!session || !this.mobileEventContextTimer) return;
             const touch = Array.from(event.touches).find(item => item.identifier === session.touchId);
             if (event.touches.length !== 1 || !touch) {
                 this.cancelMobileEventContextMenuTimer();
@@ -4227,7 +4248,7 @@ export class CalendarView {
         this.lifecycle.listen(document, 'touchmove', handleMoveEvent, { capture: true, passive: true });
         this.lifecycle.listen(document, 'pointermove', (event: PointerEvent) => {
             const session = this.mobileEventTouchSession;
-            if (!session) return;
+            if (!session || !this.mobileEventContextTimer) return;
             if (Math.hypot(event.clientX - session.startX, event.clientY - session.startY) > moveThresholdPx) {
                 this.cancelMobileEventContextMenuTimer();
             }
@@ -4251,15 +4272,7 @@ export class CalendarView {
     }
 
     private async showEventContextMenu(event: MouseEvent | { clientX: number; clientY: number }, calendarEvent: any) {
-        // 在显示右键菜单前先隐藏提示框
-        if (this.tooltip) {
-            this.hideEventTooltip();
-            // 清除任何待执行的提示框超时
-            if (this.hideTooltipTimeout) {
-                this.lifecycle.clearTimeout(this.hideTooltipTimeout);
-                this.hideTooltipTimeout = null;
-            }
-        }
+        this.forceHideTooltip();
 
         const menu = new Menu("calendarEventContextMenu");
 
@@ -7023,6 +7036,7 @@ export class CalendarView {
         const doubleClickDelayMs = 400;
         if (timeDiff < doubleClickDelayMs && isSameEvent) {
             // 双击：打开编辑弹窗
+            this.forceHideTooltip();
             this.lastEventClickTime = 0;
             this.lastEventClickId = null;
             await this.openEventEditDialog(info.event);
@@ -7039,14 +7053,15 @@ export class CalendarView {
         const instanceId = info.event?._instance?.instanceId;
         if (canSelectForTouchResize && instanceId && this.getSelectedCalendarEventInstanceId() !== instanceId) {
             this.selectCalendarEventForTouchResize(info.event);
-            this.lastEventClickTime = currentTime;
-            this.lastEventClickId = eventId;
-            return;
         }
 
-        // 单击：设置延迟，防止误触发双击，如果无后续点击则执行单击动作（打开笔记）
         this.lastEventClickTime = currentTime;
         this.lastEventClickId = eventId;
+        if (isMobile && info.jsEvent) {
+            void this.showEventTooltip(info.jsEvent, info.event, info.el);
+            return;
+        }
+        // 桌面单击或菜单调用仍执行原来的打开笔记操作。
         this.eventClickTimeout = this.lifecycle.timeout(async () => {
             this.lastEventClickTime = 0;
             this.lastEventClickId = null;
@@ -10780,7 +10795,9 @@ export class CalendarView {
         events.push(eventObj);
     }
 
-    private async showEventTooltip(event: MouseEvent, calendarEvent: any) {
+    private async showEventTooltip(event: MouseEvent, calendarEvent: any, anchor?: HTMLElement) {
+        const mobile = this.isMobileCalendarClient();
+        const content = document.createElement('div');
         try {
             // 清除可能存在的隐藏超时
             if (this.hideTooltipTimeout) {
@@ -10813,18 +10830,22 @@ export class CalendarView {
                 document.body.appendChild(this.tooltip);
             }
 
-            // 显示加载状态
-            this.tooltip.innerHTML = `<div style="color: var(--b3-theme-on-surface-light); font-size: 12px;">${i18n("loading")}</div>`;
+            const latestCalendarEvent = this.resolveLatestCalendarEvent(calendarEvent);
+            content.textContent = i18n("loading");
+            this.tooltip.replaceChildren(content);
             this.tooltip.style.display = 'block';
-            this.updateTooltipPosition(event);
+            if (mobile) {
+                this.setupMobileTooltip(this.tooltip, event, latestCalendarEvent, anchor);
+            } else {
+                this.updateTooltipPosition(event);
+            }
 
             // 异步获取详细信息（使用当前日历中的最新事件对象，避免拖拽后读到旧引用）
-            const latestCalendarEvent = this.resolveLatestCalendarEvent(calendarEvent);
             const tooltipContent = await this.buildTooltipContent(latestCalendarEvent);
 
-            // 检查tooltip是否仍然存在（防止快速移动鼠标时的竞态条件）
-            if (this.tooltip && this.tooltip.style.display !== 'none') {
-                this.tooltip.innerHTML = tooltipContent;
+            // 切换任务后，旧请求不能覆盖新卡片。
+            if (this.tooltip?.contains(content) && this.tooltip.style.display !== 'none') {
+                content.innerHTML = tooltipContent;
                 this.tooltip.style.opacity = '1';
 
                 // 处理私有图片路径渲染
@@ -10845,8 +10866,41 @@ export class CalendarView {
 
         } catch (error) {
             console.error("Failed to show event tooltip:", error);
-            this.hideEventTooltip();
+            if (this.tooltip?.contains(content)) this.forceHideTooltip();
         }
+    }
+
+    private setupMobileTooltip(tooltip: HTMLElement, event: MouseEvent, calendarEvent: any, anchor?: HTMLElement) {
+        tooltip.classList.add('tn-mobile-event-tooltip');
+        tooltip.style.pointerEvents = 'auto';
+        tooltip.style.opacity = '1';
+        tooltip.scrollTop = 0;
+        // 优先避开任务和调整手柄。超长任务占满视口时，再以触点为锚点。
+        const rect = anchor?.getBoundingClientRect();
+        const height = window.innerHeight;
+        const useBounds = rect && Math.max(rect.top, height - rect.bottom) >= 150;
+        const top = useBounds ? rect.top : event.clientY;
+        const bottom = useBounds ? rect.bottom : event.clientY;
+        const above = top > height - bottom;
+        tooltip.style.top = above ? 'auto' : `${bottom + 16}px`;
+        tooltip.style.bottom = above ? `${height - top + 16}px` : 'auto';
+        tooltip.style.setProperty('--tn-tooltip-space', `${(above ? top : height - bottom) - 60}px`);
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'tn-mobile-event-tooltip-close';
+        close.setAttribute('aria-label', i18n("close"));
+        close.textContent = '×';
+        tooltip.appendChild(close);
+        tooltip.onclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            this.forceHideTooltip();
+            this.lastEventClickId = null;
+            this.lastEventClickTime = 0;
+            if (!close.contains(e.target as Node)) {
+                void this.openEventEditDialog(this.resolveLatestCalendarEvent(calendarEvent));
+            }
+        };
     }
 
     private resolveLatestCalendarEvent(calendarEvent: any): any {

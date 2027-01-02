@@ -941,7 +941,42 @@
     border-right-color: transparent !important;
 }
 
-/* 移动端长按选中事件后的高亮与整边触控调整区，便于沿上下/左右整条边框拖拽起止日期或时段 */
+.tn-mobile-event-tooltip {
+    box-sizing: border-box;
+    width: calc(100vw - 24px);
+    inset-inline: 0;
+    margin-inline: auto;
+    color: var(--b3-theme-on-surface);
+    touch-action: manipulation;
+
+    > div {
+        max-height: min(45vh, var(--tn-tooltip-space));
+        overflow: auto;
+        overscroll-behavior: contain;
+        padding-right: 28px;
+    }
+
+    .tn-mobile-event-tooltip-close {
+        position: absolute;
+        top: 0;
+        right: 0;
+        width: 40px;
+        height: 40px;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: var(--b3-theme-on-surface);
+        font-size: 22px;
+    }
+}
+
+// 手指落下前就要确定滚动归属。只有选中的时间轴任务及其调整手柄接管滑动。
+.tn-touch-timegrid .fc-v-event.fc-event-selected,
+.tn-touch-timegrid .fc-v-event.fc-event-selected .fc-event-resizer {
+    touch-action: none;
+}
+
+/* 移动端选中事件后的高亮与整边触控调整区 */
 @media (hover: none), (pointer: coarse) {
     .TN-reminder-calendar-view .fc-event {
         touch-action: manipulation;

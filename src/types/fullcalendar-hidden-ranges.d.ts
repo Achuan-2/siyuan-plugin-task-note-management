@@ -8,6 +8,8 @@ declare module '@fullcalendar/core/internal' {
     interface BaseOptionRefiners {
         /** 已选中事件也需长按才能开始触摸拖动，留出双击编辑的时间。 */
         delaySelectedEventDrag: BooleanConstructor;
+        /** 正值启用时间轴先选中再拖动，指定移动和调整时长的触摸距离阈值。 */
+        timeGridTouchDragMinDistance: NumberConstructor;
 
         /**
          * timegrid 视图中被折叠（隐藏）的时段列表。
