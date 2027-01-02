@@ -4083,7 +4083,7 @@ export class CalendarView {
             this.mobileEventContextTimer = 0;
         }
         const session = this.mobileEventTouchSession;
-        // 长按松手时延长抑制时间，避免合成的 click 再次选中任务。
+        // 长按后松手仍可能合成 click，避免按住超过菜单抑制时间后又弹出信息卡。
         if (session?.menuOpened) this.suppressCalendarClickUntil = Date.now() + 600;
         this.mobileEventTouchSession = null;
         session?.cleanupTarget?.();
@@ -4153,9 +4153,16 @@ export class CalendarView {
     private setupMobileEventTouchInteractions(calendarEl: HTMLElement): void {
         const moveThresholdPx = this.mobileEventMoveThresholdPx;
         calendarEl.classList.toggle('tn-touch-timegrid', this.isMobileCalendarClient());
+        if (this.isMobileCalendarClient()) {
+            this.lifecycle.listen(document, 'pointerdown', (event: PointerEvent) => {
+                if (this.tooltip && !this.tooltip.contains(event.target as Node)) this.forceHideTooltip();
+            }, true);
+            this.lifecycle.listen(calendarEl, 'scroll', () => this.forceHideTooltip(), true);
+        }
 
         this.lifecycle.listen(calendarEl, 'touchstart', (event: TouchEvent) => {
             this.cancelMobileEventContextMenuTimer();
+            this.forceHideTooltip();
             if (this.disposed || event.touches.length !== 1) return;
             const target = event.target instanceof Element ? event.target : (event.target as Node | null)?.parentElement;
             if (!target) return;
@@ -7050,9 +7057,10 @@ export class CalendarView {
 
         this.lastEventClickTime = currentTime;
         this.lastEventClickId = eventId;
-        // 手机端轻点只选中任务，保留双击编辑。
-        if (isMobile && info.jsEvent) return;
-
+        if (isMobile && info.jsEvent) {
+            void this.showEventTooltip(info.jsEvent, info.event, info.el);
+            return;
+        }
         // 桌面单击或菜单调用仍执行原来的打开笔记操作。
         this.eventClickTimeout = this.lifecycle.timeout(async () => {
             this.lastEventClickTime = 0;
@@ -10787,7 +10795,8 @@ export class CalendarView {
         events.push(eventObj);
     }
 
-    private async showEventTooltip(event: MouseEvent, calendarEvent: any) {
+    private async showEventTooltip(event: MouseEvent, calendarEvent: any, anchor?: HTMLElement) {
+        const mobile = this.isMobileCalendarClient();
         const content = document.createElement('div');
         try {
             // 清除可能存在的隐藏超时
@@ -10825,7 +10834,11 @@ export class CalendarView {
             content.textContent = i18n("loading");
             this.tooltip.replaceChildren(content);
             this.tooltip.style.display = 'block';
-            this.updateTooltipPosition(event);
+            if (mobile) {
+                this.setupMobileTooltip(this.tooltip, event, latestCalendarEvent, anchor);
+            } else {
+                this.updateTooltipPosition(event);
+            }
 
             // 异步获取详细信息（使用当前日历中的最新事件对象，避免拖拽后读到旧引用）
             const tooltipContent = await this.buildTooltipContent(latestCalendarEvent);
@@ -10855,6 +10868,39 @@ export class CalendarView {
             console.error("Failed to show event tooltip:", error);
             if (this.tooltip?.contains(content)) this.forceHideTooltip();
         }
+    }
+
+    private setupMobileTooltip(tooltip: HTMLElement, event: MouseEvent, calendarEvent: any, anchor?: HTMLElement) {
+        tooltip.classList.add('tn-mobile-event-tooltip');
+        tooltip.style.pointerEvents = 'auto';
+        tooltip.style.opacity = '1';
+        tooltip.scrollTop = 0;
+        // 优先避开任务和调整手柄。超长任务占满视口时，再以触点为锚点。
+        const rect = anchor?.getBoundingClientRect();
+        const height = window.innerHeight;
+        const useBounds = rect && Math.max(rect.top, height - rect.bottom) >= 150;
+        const top = useBounds ? rect.top : event.clientY;
+        const bottom = useBounds ? rect.bottom : event.clientY;
+        const above = top > height - bottom;
+        tooltip.style.top = above ? 'auto' : `${bottom + 16}px`;
+        tooltip.style.bottom = above ? `${height - top + 16}px` : 'auto';
+        tooltip.style.setProperty('--tn-tooltip-space', `${(above ? top : height - bottom) - 60}px`);
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'tn-mobile-event-tooltip-close';
+        close.setAttribute('aria-label', i18n("close"));
+        close.textContent = '×';
+        tooltip.appendChild(close);
+        tooltip.onclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            this.forceHideTooltip();
+            this.lastEventClickId = null;
+            this.lastEventClickTime = 0;
+            if (!close.contains(e.target as Node)) {
+                void this.openEventEditDialog(this.resolveLatestCalendarEvent(calendarEvent));
+            }
+        };
     }
 
     private resolveLatestCalendarEvent(calendarEvent: any): any {
