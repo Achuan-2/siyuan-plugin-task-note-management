@@ -11232,15 +11232,6 @@ export class CalendarView {
                 );
             }
 
-            // Associated Task Hint
-            if (reminder.eventId) {
-                htmlParts.push(
-                    `<div style="color: var(--b3-theme-on-surface-light); margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--b3-theme-border); font-size: 12px; font-style: italic;">`,
-                    `${i18n("rightClickToManage") || "右键管理记录"}`,
-                    `</div>`
-                );
-            }
-
             return htmlParts.join('');
         }
 

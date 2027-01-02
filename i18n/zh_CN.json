@@ -2458,7 +2458,6 @@
     "pleaseInputDateTimeDesc": "请输入日期时间描述",
     "mergeProject": "合并项目",
     "batchSetStatus": "批量设置状态",
-    "rightClickToManage": "右键管理任务",
     "batchSetMilestone": "批量设置里程碑",
     "editCheckInOptionsTitle": "编辑打卡选项 - ${title}",
     "habitHideCheckedToday": "今天已打卡的选项不显示在菜单中（同分组的其他选项也会隐藏）",
