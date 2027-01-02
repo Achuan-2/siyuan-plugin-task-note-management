@@ -4565,11 +4565,13 @@ export class CalendarView {
                 viewType === 'dayGridDay' ||
                 viewType === 'listDay';
 
-            const reminderData = await getAllReminders(this.plugin);
-            const reminderId = calendarEvent.extendedProps.originalId || calendarEvent.id;
-            const reminder = reminderData[reminderId];
-
             if (isCrossDay) {
+                // 只有跨天任务需要查询每日完成和忽略状态。本地任务无需合并订阅数据。
+                const reminderId = calendarEvent.extendedProps.originalId || calendarEvent.id;
+                const reminderData = calendarEvent.extendedProps.isSubscribed
+                    ? await getAllReminders(this.plugin)
+                    : await this.plugin.loadReminderData();
+                const reminder = reminderData?.[reminderId];
                 const isGloballyCompleted = reminder ? reminder.completed === true : calendarEvent.extendedProps.completed;
                 const targetDate = reminderTimeDate || (isSingleDayView ? getLocalDateString(this.calendar.getDate()) : getLogicalDateString());
                 const isTodayCompleted = !!(reminder && reminder.dailyCompletions && reminder.dailyCompletions[targetDate] === true);
@@ -10920,10 +10922,11 @@ export class CalendarView {
             void this.openEventEditDialog(this.resolveLatestCalendarEvent(calendarEvent));
         };
         more.onclick = (e) => {
-            const rect = more.getBoundingClientRect();
+            // 触摸点击直接使用触点，只有键盘激活时才需要测量按钮位置。
+            const rect = e.detail === 0 ? more.getBoundingClientRect() : null;
             dismiss(e);
-            void this.showEventContextMenu({ clientX: rect.left, clientY: rect.bottom },
-                this.resolveLatestCalendarEvent(calendarEvent));
+            const point = rect ? { clientX: rect.left, clientY: rect.bottom } : e;
+            void this.showEventContextMenu(point, this.resolveLatestCalendarEvent(calendarEvent));
         };
     }
 
@@ -10931,6 +10934,13 @@ export class CalendarView {
         try {
             const eventId = String(calendarEvent?.id || '');
             if (!eventId || !this.calendar) return calendarEvent;
+            // FullCalendar 的 getEventById 会遍历事件。定义和实例均未替换时可直接复用。
+            const { _def, _instance } = calendarEvent;
+            const store = this.calendar.getCurrentData?.().eventStore;
+            if (_def && _instance && store?.defs[_def.defId] === _def &&
+                store.instances[_instance.instanceId] === _instance) {
+                return calendarEvent;
+            }
             return this.calendar.getEventById(eventId) || calendarEvent;
         } catch (error) {
             return calendarEvent;
