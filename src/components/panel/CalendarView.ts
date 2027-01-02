@@ -11672,15 +11672,18 @@ export class CalendarView {
             });
         };
 
-        const startDateStr = formatDate(start);
+        // 日期和跨天判断使用逻辑天，时分保留实际钟点。
+        const startDay = getDayStartAdjustedDate(start);
+        const startDateStr = formatDate(startDay);
         const startTimeStr = formatTime(start);
         if (!end) {
             return `${startDateStr} ${startTimeStr}`;
         }
 
-        const endDateStr = formatDate(end);
+        const endDay = getDayStartAdjustedDate(end);
+        const endDateStr = formatDate(endDay);
         const endTimeStr = formatTime(end);
-        if (getLocalDateString(start) === getLocalDateString(end)) {
+        if (getLocalDateString(startDay) === getLocalDateString(endDay)) {
             return `${startDateStr} ${startTimeStr} - ${endTimeStr}`;
         }
 
@@ -11698,9 +11701,12 @@ export class CalendarView {
             const today = getLogicalDateString();
             const tomorrowStr = getRelativeDateString(1);
 
-            // 优先使用 date 作为开始日期，如果没有 date 则使用 endDate（处理只有结束日期的情况）
-            const startDate = reminder.date || reminder.endDate;
-            const endDate = reminder.endDate;
+            // 只有具体时间才需要换算逻辑天，全天日期保持原值。
+            const taskDay = (date: string, time?: string) =>
+                date && time ? getLogicalDateString(new Date(`${date}T${time}`)) : date;
+            const endDay = reminder.endDate || (reminder.endTime ? reminder.date : undefined);
+            const endDate = taskDay(endDay, reminder.endTime);
+            const startDate = taskDay(reminder.date, reminder.time) || endDate;
 
             // 如果没有开始日期和结束日期，返回空字符串
             if (!startDate && !endDate) {

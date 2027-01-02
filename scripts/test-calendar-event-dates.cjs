@@ -12,14 +12,16 @@ const compile = content => ts.transpileModule(content, {
 const source = ts.createSourceFile('CalendarView.ts', fs.readFileSync(
     path.join(root, 'src/components/panel/CalendarView.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
 const methods = source.statements.find(node => ts.isClassDeclaration(node) && node.name.text === 'CalendarView')
-    .members.filter(node => ['snapToMinutes', 'shouldKeepSingleDayEndDate',
+    .members.filter(node => ['snapToMinutes', 'shouldKeepSingleDayEndDate', 'formatRealtimeEventDateTime', 'formatEventDateTime',
         'updateEventTime', 'updateSingleInstance', 'updateRecurringEventSeries'].includes(node.name?.getText(source)))
     .map(node => node.getText(source)).join('\n');
 const dateSource = ts.createSourceFile('dateUtils.ts', fs.readFileSync(
     path.join(root, 'src/utils/dateUtils.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
 const dates = {};
-new Function('exports', compile(dateSource.statements.filter(node =>
-    ['formatDateString', 'getLocalDateString', 'getLocalTimeString', 'getLocalDateTime'].includes(node.name?.getText(dateSource)))
+new Function('exports', 'let dayStartMinutes = 0;' + compile(dateSource.statements.filter(node =>
+    ['formatDateString', 'getLocalDateString', 'getLocalTimeString', 'getLocalDateTime', 'getLocaleTag',
+        'getDayStartAdjustedDate', 'getLogicalDateString', 'getRelativeDateString', 'parseTimeToMinutes',
+        'setDayStartTime'].includes(node.name?.getText(dateSource)))
     .map(node => node.getText(dateSource)).join('\n')))(dates);
 const repeatSource = ts.createSourceFile('repeatUtils.ts', fs.readFileSync(
     path.join(root, 'src/components/dataManager/repeatUtils.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
@@ -70,8 +72,23 @@ function fixture(route, props, { allDay = false, start, end, resize = false } = 
         assert.equal(created.repeat.endDate, '2026-12-31');
         return created;
     };
-    return { run };
+    return { run, view };
 }
+
+test('日历悬浮窗按逻辑天显示日期，保留实际时分和全天日期', t => {
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-31T20:00:00').getTime() });
+    dates.setDayStartTime('03:00');
+    t.after(() => dates.setDayStartTime('00:00'));
+    const { view } = fixture('普通任务', {});
+    const format = (start, end) => view.formatRealtimeEventDateTime({ start, end });
+    assert.equal(format('2027-01-01T00:25'), 'today 00:25');
+    assert.equal(format('2026-12-31T23:55', '2027-01-01T00:25'), 'today 23:55 - 00:25');
+    assert.equal(format('2027-01-01T02:59', '2027-01-01T03:00'), 'today 02:59 → tomorrow 03:00');
+    assert.equal(view.formatEventDateTime({ date: '2027-01-01' }, { allDay: true }), 'tomorrow');
+    assert.equal(view.formatEventDateTime({ endDate: '2027-01-01', endTime: '00:25' }), 'deadline: today 00:25');
+    dates.setDayStartTime('00:00');
+    assert.equal(format('2027-01-01T00:25'), 'tomorrow 00:25');
+});
 
 for (const route of ['普通任务', '重复任务单次实例', '重复任务后续系列']) {
     for (const [label, start, end] of [
