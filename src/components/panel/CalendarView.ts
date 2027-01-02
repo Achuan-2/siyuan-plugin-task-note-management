@@ -10890,16 +10890,40 @@ export class CalendarView {
         close.className = 'tn-mobile-event-tooltip-close';
         close.setAttribute('aria-label', i18n("close"));
         close.textContent = '×';
-        tooltip.appendChild(close);
-        tooltip.onclick = (e) => {
+        const actions = document.createElement('footer');
+        actions.className = 'tn-mobile-event-tooltip-actions';
+        const addAction = (icon: string, label: string) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.innerHTML = `<svg aria-hidden="true"><use xlink:href="#${icon}"></use></svg>`;
+            button.append(label);
+            actions.appendChild(button);
+            return button;
+        };
+        const props = calendarEvent.extendedProps;
+        const editLabel = props?.type === 'pomodoro' ? i18n("editPomodoro")
+            : props?.isHabit ? i18n("edit") : i18n("editTask");
+        const edit = addAction('iconEdit', editLabel);
+        const more = addAction('iconMore', i18n("more"));
+        tooltip.append(close, actions);
+        const dismiss = (e: MouseEvent) => {
             e.preventDefault();
             e.stopPropagation();
             this.forceHideTooltip();
             this.lastEventClickId = null;
             this.lastEventClickTime = 0;
-            if (!close.contains(e.target as Node)) {
-                void this.openEventEditDialog(this.resolveLatestCalendarEvent(calendarEvent));
-            }
+        };
+        close.onclick = dismiss;
+        actions.onclick = (e) => e.stopPropagation();
+        tooltip.onclick = edit.onclick = (e) => {
+            dismiss(e);
+            void this.openEventEditDialog(this.resolveLatestCalendarEvent(calendarEvent));
+        };
+        more.onclick = (e) => {
+            const rect = more.getBoundingClientRect();
+            dismiss(e);
+            void this.showEventContextMenu({ clientX: rect.left, clientY: rect.bottom },
+                this.resolveLatestCalendarEvent(calendarEvent));
         };
     }
 

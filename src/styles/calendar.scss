@@ -950,10 +950,40 @@
     touch-action: manipulation;
 
     > div {
-        max-height: min(45vh, var(--tn-tooltip-space));
+        max-height: min(45vh, calc(var(--tn-tooltip-space) - 52px));
         overflow: auto;
         overscroll-behavior: contain;
         padding-right: 28px;
+    }
+
+    .tn-mobile-event-tooltip-actions {
+        display: flex;
+        margin: 8px -8px -8px;
+        border-top: 1px solid var(--b3-theme-border);
+
+        button {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            flex: 1;
+            min-height: 44px;
+            border: 0;
+            border-radius: 4px;
+            background: transparent;
+            color: inherit;
+            font-size: 14px;
+
+            &:active {
+                background: var(--b3-list-hover);
+            }
+        }
+
+        svg {
+            width: 16px;
+            height: 16px;
+            fill: currentColor;
+        }
     }
 
     .tn-mobile-event-tooltip-close {
